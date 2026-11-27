@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "routing-data"
-version = "0.2.0"
+version = "0.3.0"
 description = "TSPLIB95 ETL Converter - Convert TSPLIB/VRP instances to JSON and DuckDB"
 readme = "README.md"
 requires-python = ">=3.12"
