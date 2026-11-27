@@ -7,13 +7,16 @@ and converting them to various output formats.
 
 import json
 import os
+from collections.abc import Mapping
 from logging import Logger
 from pathlib import Path
 from typing import Any
 
 from tsplib_parser.parser import FormatParser
 
-from .core.transformer import DataTransformer
+from .core.pipeline_runner import run_processing_pipeline
+from .core.scanner import FileScanner
+from .core.transformer import NormalizedProblemData, ProblemNormalizer
 from .database.operations import DatabaseManager
 from .output.json_writer import JSONWriter
 from .utils.logging import setup_logging
@@ -33,9 +36,9 @@ class SimpleConverter:
     """Initialize the converter with default components."""
     self.logger: Logger = logger or setup_logging()
     self.parser = FormatParser(logger=self.logger)
-    self.transformer = DataTransformer(logger=self.logger)
+    self.transformer = ProblemNormalizer(logger=self.logger)
 
-  def parse_file(self, file_path: str) -> dict[str, Any]:
+  def parse_file(self, file_path: str) -> NormalizedProblemData:
     """
     Parse a single TSPLIB file.
 
@@ -43,7 +46,9 @@ class SimpleConverter:
         file_path: Path to the TSPLIB file
 
     Returns:
-        Dictionary containing problem data, nodes, tours, and metadata
+        Normalized schema-v2 payload: ``problem_data``, the array columns
+        ``coords``/``display_coords``/``demands``/``depots``, ``edges``,
+        ``edge_weight_matrix``, ``tours`` and ``metadata``.
     """
     # Parse the file
     parsed_data = self.parser.parse_file(file_path)
@@ -53,7 +58,7 @@ class SimpleConverter:
 
     return transformed_data
 
-  def to_json(self, data: dict[str, Any], output_path: str) -> None:
+  def to_json(self, data: Mapping[str, Any], output_path: str) -> None:
     """
     Save problem data as JSON file.
 
@@ -73,7 +78,7 @@ class SimpleConverter:
     with open(output_path, "w") as f:
       json.dump(json_data, f, indent=2)
 
-  def to_database(self, data: dict[str, Any], db_path: str) -> int:
+  def to_database(self, data: Mapping[str, Any], db_path: str) -> int:
     """
     Store problem data in DuckDB database (schema v2).
 
@@ -115,15 +120,15 @@ class SimpleConverter:
     """
     if formats is None:
       formats = ["json"]
+    if workers <= 0:
+      raise ValueError(f"workers must be at least 1, got {workers}")
 
-    input_path = Path(input_dir)
     output_path = Path(output_dir)
 
-    # Find TSPLIB files
-    patterns: list[str] = ["*.tsp", "*.vrp", "*.atsp", "*.hcp", "*.sop", "*.tour"]
-    files: list[Path] = []
-    for pattern in patterns:
-      files.extend(input_path.glob(f"**/{pattern}"))
+    # Classify problem vs solution files (CV10 A5a)
+    classified = FileScanner(logger=self.logger).scan_classified(input_dir)
+    problem_files: list[str] = classified["problems"]
+    solution_files: list[str] = classified["solutions"]
 
     # Initialize outputs
     json_writer: JSONWriter | None = None
@@ -135,38 +140,36 @@ class SimpleConverter:
     if "database" in formats:
       db_manager = DatabaseManager(str(output_path / "routing.duckdb"), logger=self.logger)
 
-    # Process files
-    successful = 0
-    failed = 0
+    pipeline_res = run_processing_pipeline(
+      files_to_process=problem_files,
+      solution_files=solution_files,
+      all_problem_paths=problem_files,
+      output_dir=output_path,
+      workers=workers,
+      parallel=workers > 1,
+      db_manager=db_manager,
+      json_writer=json_writer,
+      logger=self.logger,
+    )
 
-    for file_path in files:
-      try:
-        # Parse and transform
-        data: dict[str, Any] = self.parse_file(str(file_path))
-
-        # Write outputs
-        if json_writer:
-          json_writer.write_problem(data)
-
-        if db_manager:
-          db_manager.insert_problem(merge_v2_payload(data))
-
-        successful += 1
-        self.logger.info(f"Processed: {file_path.name}")
-
-      except Exception as e:
-        failed += 1
-        self.logger.error(f"Failed to process {file_path}: {e}")
-
+    sol_batch = pipeline_res["sol_batch_result"]
+    successful = pipeline_res["problem_success"] + (sol_batch["total_inserted"] if sol_batch else 0)
+    failed = (
+      pipeline_res["parse_failed"]
+      + pipeline_res["problem_failed"]
+      + (sol_batch["total_failed"] if sol_batch else 0)
+      + pipeline_res["json_failed"]
+    )
+    total_inputs = pipeline_res["total_inputs"]
     return {
-      "total_files": len(files),
+      "total_files": total_inputs,
       "successful": successful,
       "failed": failed,
-      "success_rate": successful / len(files) if files else 0,
+      "success_rate": successful / total_inputs if total_inputs else 0,
     }
 
 
-def merge_v2_payload(data: dict[str, Any]) -> dict[str, Any]:
+def merge_v2_payload(data: Mapping[str, Any]) -> dict[str, Any]:
   """Build the schema-v2 insert payload from a transformed result.
 
   ``DatabaseManager.insert_problem`` expects the merged payload (Task 1.2):
@@ -183,7 +186,8 @@ def merge_v2_payload(data: dict[str, Any]) -> dict[str, Any]:
   persists them when the payload provides them.
   """
   problem_data: dict[str, Any] = dict(data.get("problem_data", {}))
-  file_path: str | None = data.get("file_path") or problem_data.get("file_path")
+  file_path_raw: Any = data.get("file_path") or problem_data.get("file_path")
+  file_path: str | None = str(file_path_raw) if file_path_raw else None
   merged: dict[str, Any] = {
     **problem_data,
     "coords": data.get("coords"),
@@ -214,7 +218,7 @@ def merge_v2_payload(data: dict[str, Any]) -> dict[str, Any]:
 _default_converter = SimpleConverter()
 
 
-def parse_file(file_path: str) -> dict[str, Any]:
+def parse_file(file_path: str) -> NormalizedProblemData:
   """
   Parse a single TSPLIB file.
 
@@ -222,17 +226,18 @@ def parse_file(file_path: str) -> dict[str, Any]:
       file_path: Path to the TSPLIB file
 
   Returns:
-      Dictionary containing problem data, nodes, tours, and metadata
+      Normalized schema-v2 payload (``problem_data``, array columns, ``edges``,
+      ``edge_weight_matrix``, ``tours``, ``metadata``)
 
   Example:
       data = parse_file("gr17.tsp")
       print(f"Problem: {data['problem_data']['name']}")
-      print(f"Nodes: {len(data['nodes'])}")
+      print(f"Coords: {len(data['coords'])}")
   """
   return _default_converter.parse_file(file_path)
 
 
-def to_json(data: dict[str, Any], output_path: str) -> None:
+def to_json(data: Mapping[str, Any], output_path: str) -> None:
   """
   Save problem data as JSON file.
 
@@ -247,7 +252,7 @@ def to_json(data: dict[str, Any], output_path: str) -> None:
   return _default_converter.to_json(data, output_path)
 
 
-def to_database(data: dict[str, Any], db_path: str) -> int:
+def to_database(data: Mapping[str, Any], db_path: str) -> int:
   """
   Store problem data in DuckDB database.
 

@@ -16,7 +16,7 @@ import pytest
 
 from converter.api import merge_v2_payload
 from converter.core.scanner import FileScanner
-from converter.core.transformer import DataTransformer
+from converter.core.transformer import ProblemNormalizer
 from converter.database.operations import DatabaseManager
 from converter.output.json_writer import JSONWriter
 from tsplib_parser.parser import FormatParser
@@ -44,7 +44,7 @@ def test_full_pipeline_scan_parse_transform_write(tmp_path: Path, test_data_dir:
 
   scanner = FileScanner()
   parser = FormatParser()
-  transformer = DataTransformer()
+  transformer = ProblemNormalizer()
   writer = JSONWriter(output_dir=str(json_dir))
   db = DatabaseManager(str(db_path))
 
@@ -63,10 +63,10 @@ def test_full_pipeline_scan_parse_transform_write(tmp_path: Path, test_data_dir:
   assert {entry["type"] for entry in stats["by_type"]} == {"TSP"}
 
   json_files: list[Path] = sorted(json_dir.rglob("*.json"))
-  assert [path.name for path in json_files] == ["berlin52.json", "gr17.json"]
+  assert [path.name for path in json_files] == ["berlin52.tsp.json", "gr17.tsp.json"]
 
   berlin: dict[str, Any] = json.loads(
-    (json_dir / "tsp" / "berlin52.json").read_text(encoding="utf-8")
+    (json_dir / "tsp" / "berlin52.tsp.json").read_text(encoding="utf-8")
   )
   assert berlin["problem"]["name"] == "berlin52"
   assert berlin["problem"]["dimension"] == 52

@@ -14,7 +14,7 @@ index set.
 
 WHY
 ---
-``DataTransformer.parse_solution_data`` had zero callers, returned ``None`` on
+``ProblemNormalizer.parse_solution_data`` had zero callers, returned ``None`` on
 every failure (so "malformed" looked like "no solution", register item S2), and
 carried an encoding-handler bug (**M9**) plus a temp-file workaround that only
 existed because it routed tours through ``FormatParser``. The replacement must
@@ -87,6 +87,7 @@ def test_opt_tour_parses_single_route_with_comment_cost(datasets_raw_dir: Path) 
 
   assert parsed["kind"] == "OPT_TOUR"
   assert parsed["quality"] == "proven_optimal"
+  assert parsed["stated_cost"] == 5046.0
   assert parsed["cost"] == 5046.0
   assert len(parsed["routes"]) == 1
   route = parsed["routes"][0]
@@ -105,6 +106,7 @@ def test_opt_tour_without_comment_has_no_cost(datasets_raw_dir: Path) -> None:
   """
   parsed = parse_solution_file(datasets_raw_dir / TOUR_WITHOUT_COST)
 
+  assert parsed["stated_cost"] is None
   assert parsed["cost"] is None
   route = parsed["routes"][0]
   assert len(route) == 1000
@@ -143,7 +145,9 @@ def test_cost_accepts_signed_and_scientific_notation(tmp_path: Path) -> None:
   negative = _write(tmp_path, "neg.sol", "Route #1: 1 2 3\nCost -1.5e3\n")
   decimal = _write(tmp_path, "dec.sol", "Route #1: 1 2 3\nCost 2500.75\n")
 
+  assert parse_solution_file(negative)["stated_cost"] == -1500.0
   assert parse_solution_file(negative)["cost"] == -1500.0
+  assert parse_solution_file(decimal)["stated_cost"] == 2500.75
   assert parse_solution_file(decimal)["cost"] == 2500.75
 
 
@@ -608,7 +612,14 @@ def test_discovery_returns_nothing_when_the_corpus_ships_no_solution(tmp_path: P
 
 def _solution(source_file: str) -> ParsedSolution:
   """Build a minimal parsed solution for link tests (only ``source_file`` matters)."""
-  return ParsedSolution(kind="SOL", quality="best_known", source_file=source_file, cost=1.0, routes=[[0]])
+  return ParsedSolution(
+    kind="SOL",
+    quality="best_known",
+    source_file=source_file,
+    stated_cost=1.0,
+    cost=1.0,
+    routes=[[0]],
+  )
 
 
 def test_link_attaches_the_single_matching_problem() -> None:

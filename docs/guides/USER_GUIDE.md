@@ -15,7 +15,7 @@ related_files:
   - [TROUBLESHOOTING.md](./TROUBLESHOOTING.md)
   - [DATABASE_CONNECTION_GUIDE.md](../DATABASE_CONNECTION_GUIDE.md)
   - [PARQUET_EXPORT.md](./PARQUET_EXPORT.md)
-  - [CONTRIBUTING.md](../reference/CONTRIBUTING.md)
+  - [AGENTS.md](../../AGENTS.md)
 tags:
   - guide/usage
   - guide/cli
@@ -490,7 +490,7 @@ print(f"Nodes: {len(result['nodes'])}")
 ```python
 from converter.core.scanner import FileScanner
 from tsplib_parser.parser import FormatParser
-from converter.core.transformer import DataTransformer
+from converter.core.transformer import ProblemNormalizer
 from converter.database.operations import DatabaseManager
 from converter.output.json_writer import JSONWriter
 from converter.utils.logging import setup_logging
@@ -499,7 +499,7 @@ from converter.utils.logging import setup_logging
 logger = setup_logging("INFO")
 scanner = FileScanner(logger=logger)
 parser = FormatParser(logger=logger)
-transformer = DataTransformer(logger=logger)
+transformer = ProblemNormalizer(logger=logger)
 db_manager = DatabaseManager("output.duckdb", logger=logger)
 json_writer = JSONWriter("output_json/", logger=logger)
 
@@ -665,7 +665,7 @@ python -m converter.cli.commands process \
 
 ### Check Documentation
 
-- Contributing Guide: `../reference/CONTRIBUTING.md`
+- Contributing Guide: `../../AGENTS.md`
 - Architecture Decisions: `../reference/ARCHITECTURE_DECISIONS.md`
 - TSPLIB95 Format Spec: `../reference/tsplib95_format.md`
 - Database Guide: `../DATABASE_CONNECTION_GUIDE.md`
@@ -677,10 +677,10 @@ python -m converter.cli.commands process \
 python -m pytest tests/ -v
 
 # Specific modules
-python -m pytest tests/test_converter -v
+python -m pytest tests/converter -v
 
-# Integration tests
-python -m pytest tests/test_integration -v
+# End-to-end chain
+python -m pytest tests/e2e -v
 ```
 
 ### Command Help

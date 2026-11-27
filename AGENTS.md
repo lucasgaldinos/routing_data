@@ -10,13 +10,28 @@ These instructions define the mandatory development workflow, testing policies, 
 
 Applies to every task in this repository. Numbered `0` so the existing `§1`–`§7` cross-references stay valid.
 
-1. **Plan before writes.** A change touching more than one file starts with a numbered plan: what, why in business terms, the observation that fails today, and the blast radius. No file is written until the plan is approved. Approval of the plan is not approval to batch every item. Extends §3.1 to every multi-file change, not only architectural ones.
-2. **Bound the reads.** `grep_search` before `read_file`; read line ranges, not whole files; no unprompted whole-file read of files over ~400 lines, binaries, PDFs, or spilled `chat-session-resources/*.txt` tool output. Every read serves the current item.
+1. **Plan before writes.** A change touching more than one file starts with a numbered plan: what, why in business terms, the observation that fails today, the blast radius, and active negative constraints. No file is written until the plan is approved. Approval of the plan is not approval to batch every item. Extends §3.1 to every multi-file change, not only architectural ones.
+2. **Bound the reads.** `grep_search` before `read_file`; read line ranges, not whole files; no unprompted whole-file read of files over ~400 lines, binaries, PDFs, or spilled `chat-session-resources/*.txt` tool output (>12 KB boundary). Subagents must return focused findings < 4,500 characters to keep outputs inline in chat without filesystem spilling. Every read serves the current item.
 3. **Announce skills.** The first line of a task names the skills loaded (or `skills: none`) and the step each one covers. If no skill matches, say so instead of proceeding silently.
-4. **Executable anchors.** An explanation is incomplete without a runnable snippet, the exact `path:line`, and the expected output. A concept explained a third time becomes a knowledge-base note, not another chat answer.
+4. **Executable anchors.** An explanation is incomplete without a runnable snippet, the exact `path:line`, and the expected output. A concept explained a third time becomes a knowledge-base note, not another chat answer. Complex or mathematical explanations must include an intuitive mental model, a domain WHY comment, and KaTeX notation with citations.
 5. **Verification that can fail.** A fix ships with the observation that fails without it — §3.11 defines the evidence standard.
-6. **Session handoff.** At the end of a work item, write the `## Handoff` block into the active plan file: state, last verified observation, next item, open decisions, files to read first. Bridge sessions with the handoff, never with the transcript.
-7. **File edits use built-in tools.** Create and edit files with `create_file`, `replace_string_in_file`, or `multi_replace_string_in_file` so every change is reviewable as a diff. The terminal is for exploration and commands, never for writing file contents.
+6. **Session handoff.** At the end of every work item, write the `## Handoff` block below into the active plan file. Bridge sessions with the handoff, never with the transcript.
+
+   ```markdown
+   ## Handoff
+
+   - **State**: done | in progress | blocked
+   - **Last verified observation**: `<command>` -> `<output line>` (YYYY-MM-DD)
+   - **Next item**: task id + one-line action
+   - **Open decisions**: question | options | owner
+   - **Read first**: `path:line`, `path:line` (max 5 entries)
+   ```
+
+   Write it at every boundary where the next session would otherwise start by guessing: end of a task, end of a batch, before a compaction, before delegating to a subagent. `State: done` is only legal when the last verified observation is an observation that fails without the change.
+7. **File edits use built-in tools.** Create and edit files with `create_file`, `replace_string_in_file`, `edit_file`, or `write_file` so every change is reviewable as a diff. The terminal is for exploration and commands, never for writing file contents (`cat >`, `echo >>`).
+8. **Defect discovery invalidates completion immediately.** If a defect, broken invariant, or regression is discovered in code marked `[x]` done or completed in any plan or task list, the task MUST be unmarked back to `[ ]` immediately before investigating or fixing the defect.
+9. **Repository plan isolation.** Plan files and task lists are strictly local to each repository (`routing_data/TODO.md` vs `gpu_accelerated_clean/documents_tcc/plan/`). Never create, cross-reference, or track tasks across repositories in a single plan file.
+10. **Zero legacy aliases in single-developer repositories.** Deprecated functions, aliases, legacy parameter names, and duplicate wrappers are strictly forbidden. Rename callers directly across the codebase.
 
 ---
 
@@ -86,7 +101,7 @@ Key modules:
 
 ## 4. Testing Discipline
 
-**Source of truth:** [`tests/README.md`](tests/README.md) (layout, `test_<level>_<module>[_<concern>].py` naming, filename-derived level markers, orthogonal tags, parser file boundaries, command map) and [`.github/instructions/testing_instructions.instructions.md`](.github/instructions/testing_instructions.instructions.md). Read them before adding, moving, or retagging a test. Repository conventions override generic skills (e.g. never hand-write `unit`/`integration`/`e2e` markers; no parallel `tests/unit/` tree).
+**Source of truth:** [`tests/README.md`](tests/README.md) (layout, `test_<level>_<module>[_<concern>].py` naming, filename-derived level markers, orthogonal tags, parser file boundaries, command map) and [`testing.instructions.md`](.agents/rules/testing.instructions.md). Read them before adding, moving, or retagging a test. Repository conventions override generic skills (e.g. never hand-write `unit`/`integration`/`e2e` markers; no parallel `tests/unit/` tree).
 
 Agent-specific rules:
 
@@ -155,7 +170,7 @@ Before considering any refactoring phase complete, evaluate the changeset across
 
 ## 7. Documentation Protocol
 
-The full rule set is [`documentation.instructions.md`](.github/instructions/documentation.instructions.md). Non-negotiables:
+The full rule set is [`documentation.instructions.md`](.agents/rules/documentation.instructions.md). Non-negotiables:
 
 * **Authority**: the [TSPLIB95 spec](docs/reference/tsplib95_format.md) governs keywords, sections, field types and distances. LKH-3 is an inspiration, never an authority, and project vocabulary is never labelled "LKH-3".
 * **Links**: inline only, and every `§x.y` reference is a link to its heading anchor. A bare `§` or a reference-style label is a review blocker.

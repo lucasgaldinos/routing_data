@@ -75,8 +75,15 @@ def _maximum_3d(a: Sequence[float], b: Sequence[float]) -> int:
 
 
 def _to_radians_geo(coord_val: float) -> float:
-  """Convert a TSPLIB95 DDD.MM geographic coordinate to radians."""
-  deg: int = _nint(coord_val)
+  """Convert a TSPLIB95 DDD.MM geographic coordinate to radians.
+
+  TSPLIB95's reference ``dist.c`` truncates the degree part
+  (``deg = (int) x[i]``) and reads the fractional remainder as minutes, so
+  ``52.31`` means 52° 18.6'. Rounding the degree instead moves every
+  coordinate whose minutes are ``>= 30`` to the next degree, which changes
+  canonical lengths (``burma14`` ``d(1, 3)`` reads 560 instead of 510).
+  """
+  deg: int = int(coord_val)
   minutes: float = coord_val - deg
   return 3.141592 * (deg + 5.0 * minutes / 3.0) / 180.0
 
@@ -165,19 +172,25 @@ def _coord_distance(
   return _distance
 
 
-def _route_length(route: Sequence[int], distance: Callable[[int, int], int]) -> float:
-  """Length of one closed route under a 0-based edge-weight callable.
+def _route_length(
+  route: Sequence[int],
+  distance: Callable[[int, int], int],
+  *,
+  closed: bool = True,
+) -> float:
+  """Length of one route under a 0-based edge-weight callable.
 
-  TSPLIB tours are open in the file (the start node is not repeated), so the
-  closing edge back to the start is part of the tour length; it is added
-  unless the route already repeats its first node.
+  When ``closed`` is ``True`` (TSPLIB tours and standard closed CVRP routes),
+  adds the closing edge back to ``route[0]`` unless ``route[0] == route[-1]``.
+  When ``closed`` is ``False`` (open VRP / ``OVRP`` routes ``[depot, *nodes]``),
+  sums consecutive arcs only without returning to ``route[0]``.
   """
   if len(route) < 2:
     return 0.0
   total: int = 0
   for i in range(len(route) - 1):
     total += distance(route[i], route[i + 1])
-  if route[0] != route[-1]:
+  if closed and route[0] != route[-1]:
     total += distance(route[-1], route[0])
   return float(total)
 
@@ -237,6 +250,7 @@ def compute_routes_cost(
   coords: Sequence[Sequence[float]] | None = None,
   edge_weight_type: str | None = None,
   special: Callable[[Sequence[float], Sequence[float]], int] | None = None,
+  closed: bool = True,
 ) -> float | None:
   """Compute the total cost of solution routes from the problem's weight data.
 
@@ -284,4 +298,62 @@ def compute_routes_cost(
 
   if distance is None:
     return None
-  return sum(_route_length(route, distance) for route in routes)
+  return sum(_route_length(route, distance, closed=closed) for route in routes)
+
+
+# ---------------------------------------------------------------------------
+# Public scalar-function surface (DP10-13).
+#
+# Downstream consumers (``gpu_accelerated_clean/src/distances/pairwise.py``)
+# re-export these instead of re-implementing the TSPLIB95 arithmetic. They are
+# thin aliases over the private implementations so the internal registry and
+# its ``_name`` references stay untouched.
+# ---------------------------------------------------------------------------
+
+nint = _nint
+"""TSPLIB95 ``nint(x) = int(x + 0.5)``."""
+
+euclidean_2d = _euclidean_2d
+euclidean_3d = _euclidean_3d
+ceil_2d = _ceiling_2d
+manhattan_2d = _manhattan_2d
+manhattan_3d = _manhattan_3d
+maximum_2d = _maximum_2d
+maximum_3d = _maximum_3d
+geographical = _geographical
+att = _att
+xray1 = _xray1
+xray2 = _xray2
+
+#: Coordinate-based ``EDGE_WEIGHT_TYPE`` -> public distance function.
+COORDINATE_DISTANCES: dict[str, Callable[[Sequence[float], Sequence[float]], int]] = {
+  "EUC_2D": euclidean_2d,
+  "EUC_3D": euclidean_3d,
+  "CEIL_2D": ceil_2d,
+  "MAN_2D": manhattan_2d,
+  "MAN_3D": manhattan_3d,
+  "MAX_2D": maximum_2d,
+  "MAX_3D": maximum_3d,
+  "GEO": geographical,
+  "ATT": att,
+  "XRAY1": xray1,
+  "XRAY2": xray2,
+}
+
+__all__ = [
+  "COORDINATE_DISTANCES",
+  "att",
+  "ceil_2d",
+  "compute_routes_cost",
+  "euclidean_2d",
+  "euclidean_3d",
+  "geographical",
+  "manhattan_2d",
+  "manhattan_3d",
+  "maximum_2d",
+  "maximum_3d",
+  "nint",
+  "supported_weight_types",
+  "xray1",
+  "xray2",
+]

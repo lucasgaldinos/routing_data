@@ -1,6 +1,6 @@
 """Parse solution files (``*.opt.tour``, ``*.sol``) into :class:`ParsedSolution`.
 
-This replaces ``DataTransformer.parse_solution_data`` (dead code, register item
+This replaces ``ProblemNormalizer.parse_solution_data`` (dead code, register item
 **CV11**) with a parser that:
 
 - reads **in memory** -- no temporary file is written to inject a missing
@@ -47,14 +47,18 @@ them can be ambiguous:
   returns :class:`Unlinked` instead of picking one (**CV10**).
 """
 
+import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-from converter.core.contracts import ParsedSolution, ProblemRef
+from converter.core.contracts import ParsedSolution, ProblemRef, SolutionPayload
 from converter.types import SolutionKind, UnlinkReason
+from converter.utils.cost import compute_routes_cost
 from converter.utils.exceptions import ExtractionError
+from tsplib_parser.exceptions import FormatError, UnsupportedFeatureError
 
 #: Suffix of a TSPLIB optimal-tour file.
 TOUR_SUFFIX = ".tour"
@@ -197,11 +201,13 @@ def _parse_tour(path: Path) -> ParsedSolution:
       problem_name=path.name,
     )
 
+  stated_cost = _cost_from_comment(comment)
   return ParsedSolution(
     kind="OPT_TOUR",
     quality="proven_optimal",
     source_file=str(path),
-    cost=_cost_from_comment(comment),
+    stated_cost=stated_cost,
+    cost=stated_cost,
     routes=[nodes],
   )
 
@@ -248,11 +254,13 @@ def _parse_sol(path: Path) -> ParsedSolution:
     )
 
   cost_match = _COST_RE.search(text)
+  stated_cost = float(cost_match.group(1)) if cost_match else None
   return ParsedSolution(
     kind="SOL",
     quality="best_known",
     source_file=str(path),
-    cost=float(cost_match.group(1)) if cost_match else None,
+    stated_cost=stated_cost,
+    cost=stated_cost,
     routes=routes,
   )
 
@@ -406,3 +414,130 @@ def link_solution(
   if not contenders:
     return Unlinked(reason="no_instance")
   return Unlinked(reason="ambiguous", candidate_ids=tuple(ref["id"] for ref in contenders))
+
+
+def solution_to_tour_entry(solution: Mapping[str, Any]) -> dict[str, Any]:
+  """Project a solution row or payload onto the JSON ``tours`` entry contract."""
+  return {
+    "kind": solution["kind"],
+    "quality": solution["quality"],
+    "cost": solution.get("cost"),
+    "stated_cost": solution.get("stated_cost"),
+    "routes": solution["routes"],
+  }
+
+
+def build_solution_payloads(
+  *,
+  problem_paths: Sequence[str | Path],
+  parsed_solutions: Sequence[tuple[ParsedSolution, str | None]],
+  path_to_problem_id: Mapping[str, int],
+  problems_by_stem: Mapping[str, Sequence[ProblemRef]],
+  logger: logging.Logger | None = None,
+) -> list[SolutionPayload]:
+  """Attach ``problem_id`` to parsed solutions via forward path rules then stem fallback.
+
+  Forward linking via :func:`candidate_solution_files` resolves sibling ``.sol``
+  and cousin ``tour/*.opt.tour`` files directly from each problem's path (so
+  ``att48.opt.tour`` links unambiguously to ``att48`` TSP when ``att48.tsp`` is
+  present). Solutions without a forward match fall back to :func:`link_solution`
+  by lowercase stem, storing ``no_instance`` and ``ambiguous`` cases as orphans
+  (``problem_id=None``).
+  """
+  forward_links: dict[str, int] = {}
+  for raw_prob_path in problem_paths:
+    prob_path = Path(raw_prob_path)
+    prob_id: int | None = path_to_problem_id.get(str(prob_path.resolve()))
+    if prob_id is None:
+      prob_id = path_to_problem_id.get(str(prob_path))
+    if prob_id is None:
+      continue
+    for candidate in candidate_solution_files(prob_path):
+      forward_links.setdefault(str(candidate.resolve()), prob_id)
+
+  payloads: list[SolutionPayload] = []
+  seen_paths: set[str] = set()
+  for parsed, checksum in parsed_solutions:
+    resolved_sol = str(Path(parsed["source_file"]).resolve())
+    if resolved_sol in seen_paths:
+      continue
+    seen_paths.add(resolved_sol)
+
+    problem_id: int | None = forward_links.get(resolved_sol)
+    if problem_id is None:
+      link_result = link_solution(parsed, problems_by_stem)
+      if isinstance(link_result, Linked):
+        problem_id = link_result.problem_id
+      elif link_result.reason == "ambiguous" and logger is not None:
+        logger.warning(
+          "Ambiguous solution %s matches problems %s; storing as orphan",
+          parsed["source_file"],
+          link_result.candidate_ids,
+        )
+
+    payload = SolutionPayload(
+      kind=parsed["kind"],
+      quality=parsed["quality"],
+      source_file=parsed["source_file"],
+      stated_cost=parsed["stated_cost"],
+      cost=parsed["cost"],
+      routes=parsed["routes"],
+      problem_id=problem_id,
+    )
+    if checksum is not None:
+      payload["checksum"] = checksum
+    payloads.append(payload)
+
+  return payloads
+
+
+def compute_canonical_solution_cost(
+  routes: Sequence[Sequence[int]],
+  *,
+  kind: SolutionKind | str,
+  problem_type: str | None = None,
+  depot: int = 0,
+  matrix: Sequence[Sequence[Any]] | None = None,
+  coords: Sequence[Sequence[float]] | None = None,
+  edge_weight_type: str | None = None,
+  logger: logging.Logger | None = None,
+) -> float | None:
+  """Compute canonical TSPLIB95 cost with topology-aware depot handling.
+
+  - ``SOL`` routes exclude depot ``0``:
+    + ``OVRP`` routes start at ``depot`` and do **not** return (``[depot, *route]``
+      with ``closed=False``).
+    + Closed VRP variants close back to ``depot`` (``[depot, *route, depot]``
+      with ``closed=True``).
+  - ``OPT_TOUR`` routes are depot-free cycles closed automatically by
+    :func:`compute_routes_cost`.
+
+  Returns ``None`` (logging a warning on unsupported/invalid weight metadata)
+  when no weight source can evaluate the routes.
+  """
+  if not routes:
+    return None
+
+  is_open_sol: bool = kind == "SOL" and str(problem_type or "").upper().strip() == "OVRP"
+  if kind == "SOL":
+    if is_open_sol:
+      eval_routes: list[list[int]] = [[depot, *route] for route in routes if route]
+    else:
+      eval_routes = [[depot, *route, depot] for route in routes if route]
+  else:
+    eval_routes = [list(route) for route in routes]
+
+  try:
+    return compute_routes_cost(
+      eval_routes,
+      matrix=matrix,
+      coords=coords,
+      edge_weight_type=edge_weight_type,
+      closed=not is_open_sol,
+    )
+  except (UnsupportedFeatureError, FormatError) as exc:
+    if logger is not None:
+      logger.warning("Cannot compute canonical solution cost (type=%s): %s", problem_type, exc)
+    else:
+      logging.getLogger(__name__).warning("Cannot compute canonical solution cost (type=%s): %s", problem_type, exc)
+    return None

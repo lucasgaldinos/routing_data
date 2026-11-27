@@ -48,26 +48,38 @@ def process_file_for_parallel(file_path: str, output_dir: str) -> dict[str, Any]
     # Import here to avoid pickling issues with module-level imports
     import logging
 
-    from converter.core.transformer import DataTransformer
+    from converter.core.scanner import is_solution_file
+    from converter.core.solutions import parse_solution_file
+    from converter.core.transformer import NormalizedProblemData, ProblemNormalizer
     from tsplib_parser.parser import FormatParser
 
     # Use process-local logger (not pickled from parent)
     logger: Logger = logging.getLogger(name=f"worker.{Path(file_path).name}")
     logger.setLevel(logging.INFO)
 
+    checksum: str = calculate_checksum(file_path)
+
+    if is_solution_file(file_path):
+      logger.info(msg=f"Processing solution file: {file_path}")
+      parsed_solution = parse_solution_file(file_path)
+      return {
+        "file_path": file_path,
+        "success": True,
+        "role": "solution",
+        "solution": parsed_solution,
+        "checksum": checksum,
+      }
+
     # Initialize components
     parser = FormatParser(logger=logger)
-    transformer = DataTransformer(logger=logger)
+    transformer = ProblemNormalizer(logger=logger)
 
     # Step 1: Parse file (CPU-bound)
     logger.info(msg=f"Processing new file: {file_path}")
     parsed_result: ParseResult = parser.parse_file(file_path)
 
     # Step 2: Transform data (CPU-bound)
-    transformed_data: dict[str, Any] = transformer.transform_problem(problem_data=parsed_result)
-
-    # Step 3: Calculate checksum (CPU-bound)
-    checksum: str = calculate_checksum(file_path)
+    transformed_data: NormalizedProblemData = transformer.transform_problem(problem_data=parsed_result)
 
     # Step 5: Prepare edge weight data if present (EXPLICIT problems)
     # Decision #2: emit the full n x n nested-list `matrix`, not a JSON string.
@@ -84,6 +96,7 @@ def process_file_for_parallel(file_path: str, output_dir: str) -> dict[str, Any]
     return {
       "file_path": file_path,
       "success": True,
+      "role": "problem",
       "problem_data": transformed_data["problem_data"],
       "transformed_data": transformed_data,  # For JSON output
       "checksum": checksum,

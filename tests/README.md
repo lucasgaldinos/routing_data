@@ -45,10 +45,28 @@ modifications:
           Resolved Objective 4 Gap 1: expanded DuckDB problems.type CHECK constraint to admit all 53 STORABLE_PROBLEM_TYPES,
           preserving hub problem identity while routing physical storage via _TYPE_TO_STORAGE; un-xfailed test_extended_type_keeps_its_identity.
           Refreshed test count: 406 collected (402 passed, 4 xfailed).
+  - date_modified: 2026-11-03
+    modifications:
+      - description: >
+          Added v0.2.0 regression suites: test_unit_transformer_matrix_contract
+          (M3/M4), test_unit_database_upsert (B1/B3/DP10-14),
+          test_unit_output_guards (M2/m17), test_unit_cost_exports (DP10-13) and
+          test_integration_validate_integrity (M11). Updated the suite count to
+          426 collected (425 passed, 1 xfailed) and levels to 317 unit /
+          108 integration / 1 e2e.
+  - date_modified: 2026-11-25
+    modifications:
+      - description: >
+          Slice A + B updates: migrated remaining DataTransformer references to
+          ProblemNormalizer, added Tier-1 cvrp_problems round-trip tests (CV9),
+          CV10 A4/A5a/A6 solution classification, linking, dual-cost storage,
+          JSON tours & solutions.parquet parity tests, and un-xfailed
+          test_tour_file_should_be_storable. Updated suite count to 436 passed
+          (0 xfailed), levels to 324 unit / 111 integration / 1 e2e, database
+          marker to 98 tests, and cli marker to 24 tests.
 related_files:
   - [conftest.py](./conftest.py)
-  - [testing_instructions.instructions.md](../.github/instructions/testing_instructions.instructions.md)
-  - [test.instructions.md](../.github/instructions/test.instructions.md)
+  - [testing.instructions.md](../.agents/rules/testing.instructions.md)
 tags:
   - docs/guide/tests/layout
   - docs/guide/tests/naming
@@ -91,10 +109,14 @@ tests/
 └── converter/
     ├── test_unit_scanner.py
     ├── test_unit_transformer.py
+    ├── test_unit_transformer_matrix_contract.py
     ├── test_unit_solutions.py
     ├── test_unit_cost.py
+    ├── test_unit_cost_exports.py
     ├── test_unit_database.py
+    ├── test_unit_database_upsert.py
     ├── test_unit_json_writer.py
+    ├── test_unit_output_guards.py
     ├── test_integration_api.py
     ├── test_integration_cli_commands.py
     ├── test_integration_cli_inspect.py
@@ -102,6 +124,7 @@ tests/
     ├── test_integration_schema_contract.py
     ├── test_integration_type_coverage.py
     ├── test_integration_output_contract.py
+    ├── test_integration_validate_integrity.py
     └── test_integration_batch_accounting.py
 ```
 
@@ -109,22 +132,24 @@ tests/
 tests the root `conftest.py` (the marker hook and its mapping), which belongs to
 no source package.
 
-Current state (2026-10-24): Batches 1–4 of the reorganization are done
+Current state (2026-11-25): Batches 1–4 of the reorganization are done
 (structure, fixtures/quality, annotations, marker hook and tags). Batch 5
-(coverage gaps) is pending. Suite: **368 passed, 6 xfailed, 0 failed, 0 skipped**, ~25 s;
-`ruff check tests` clean. Levels: 276 `unit`, 97 `integration`, 1 `e2e`.
+(coverage gaps) is pending. Suite: **436 passed, 0 xfailed, 0 failed, 0 skipped**, ~35 s;
+`ruff check tests` clean. Levels: 324 `unit`, 111 `integration`, 1 `e2e`.
 
-The solution-parser tests (`test_unit_solutions.py`, 13 tests) that arrived with
-step A2 are the first ones written against the new `converter/core/solutions.py`
-layer; the old `DataTransformer` solution methods they will replace are still
-covered by `test_unit_transformer.py` until the deletion in A4.
+The final `xfailed` test (`test_tour_file_should_be_storable`, `CV9`) was
+un-xfailed and passes after `CV10 A5a`/`A6` landed. The batch-isolation
+regressions (B1/B3) also pass against per-problem transactions.
 
-The 6 `xfailed` tests are deliberate: they pin a defect that is registered in
-`TODO.md` / `src/converter/TODO.md` and marked `strict=True`, so the day the
-defect is fixed the suite turns **red** until the test is updated. They are the
-red-to-green targets for the converter rework (register items B1, B3, M12, CV9).
-The rationale for every rule below is in
-`tmp/analysis-test-suite-organization.md`.
+The solution-parser tests (`test_unit_solutions.py`, 45 tests) cover
+`converter/core/solutions.py`; the old `ProblemNormalizer` solution methods
+(`find_solution_file`, `parse_solution_data`, `_parse_tour_file`, `_parse_sol_file`)
+were deleted in A4, and `test_unit_database_upsert.py` covers `insert_solutions`,
+dual `stated_cost`/`cost`, and `(problem_id, checksum)` deduplication.
+
+An `xfail(strict=True)` in these files, when present, pins a registered defect
+rather than a tolerated failure. The rationale for every rule below is in
+[testing.instructions.md](../.agents/rules/testing.instructions.md).
 
 ## Filename rule
 
@@ -172,8 +197,8 @@ true:
 | `slow` | Measured wall time > 1 s | 2 tests |
 | `requires_dataset` | The test opens files under `datasets_raw/**`, directly or through a fixture | 162 tests |
 | `regression` | The test guards a specific fixed defect named in the docstring | 9 tests: Issues #3/#4 and #6 |
-| `cli` | The test drives `click.testing.CliRunner` | 21 tests |
-| `database` | The test opens a DuckDB database | 85 tests |
+| `cli` | The test drives `click.testing.CliRunner` | 24 tests |
+| `database` | The test opens a DuckDB database | 98 tests |
 | `performance` | The test asserts on time or resources | Registered, unused |
 | `serial` | The test is unsafe under xdist | Registered, unused |
 

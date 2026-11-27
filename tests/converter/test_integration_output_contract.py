@@ -10,7 +10,7 @@ WHY
 ---
 These are the two artifacts users take away. The parquet set is produced by
 ``COPY <table> TO … (FORMAT PARQUET)``, so it inherits every schema decision; the
-JSON document is produced by ``DataTransformer.to_json_format``, which copies a
+JSON document is produced by ``ProblemNormalizer.to_json_format``, which copies a
 fixed key list. Recent measurement (CV9) showed the JSON path drops
 ``edge_weight_matrix`` entirely, making an EXPLICIT instance unusable in JSON.
 
@@ -30,6 +30,7 @@ from typing import cast
 import duckdb
 import pytest
 
+from converter.core.contracts import SolutionPayload
 from converter.database.operations import DatabaseManager
 from converter.output.json_writer import JSONWriter
 from converter.output.parquet_writer import ParquetWriter
@@ -174,3 +175,83 @@ def test_json_and_database_agree_on_identity(datasets_raw_dir: Path, tmp_path: P
     ).fetchone()
 
   assert row == (problem["name"], problem["dimension"])
+
+
+@pytest.mark.database
+def test_json_tours_and_parquet_solutions_parity(tmp_path: Path) -> None:
+  """WHAT: linked solution output in JSON ``tours`` and ``solutions.parquet``.
+
+  WHY: CV10 A6 / CV15.1 — JSON ``tours`` and ``solutions.parquet`` must both
+  carry ``kind``, ``quality``, canonical TSPLIB95 ``cost``, raw ``stated_cost``,
+  and ``routes`` matching DuckDB.
+  EXPECTED: JSON ``tours`` and ``solutions.parquet`` agree with DuckDB row-for-row.
+  """
+  db_path = tmp_path / "parity_sol.duckdb"
+  db = DatabaseManager(db_path=str(db_path))
+  problem_id = db.insert_problem(
+    {
+      "name": "li_parity",
+      "type": "DCVRP",
+      "dimension": 3,
+      "capacity": 50,
+      "edge_weight_type": "EUC_2D",
+      "coords": [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]],
+      "demands": [0, 10, 10],
+      "depots": [0],
+    }
+  )
+  sol_result = db.insert_solutions(
+    [
+      SolutionPayload(
+        kind="SOL",
+        quality="best_known",
+        source_file="li_parity.sol",
+        stated_cost=4.828427,
+        cost=4.828427,
+        routes=[[1, 2]],
+        problem_id=problem_id,
+        checksum="chk-li-parity",
+      )
+    ]
+  )
+  assert sol_result["total_inserted"] == 1
+
+  transformed = {
+    "problem_data": {
+      "name": "li_parity",
+      "type": "DCVRP",
+      "dimension": 3,
+      "capacity": 50,
+      "edge_weight_type": "EUC_2D",
+    },
+    "tours": [],
+    "metadata": {},
+    "coords": [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]],
+    "display_coords": None,
+    "demands": [0, 10, 10],
+    "depots": [0],
+    "edges": [],
+    "fixed_edges": [],
+  }
+  json_path = JSONWriter(output_dir=tmp_path / "json").write_problem(
+    transformed,
+    solutions=db.load_solutions(problem_id),
+  )
+  document = json.loads(Path(json_path).read_text(encoding="utf-8"))
+  assert document["tours"] == [
+    {
+      "kind": "SOL",
+      "quality": "best_known",
+      "cost": 4.0,
+      "stated_cost": pytest.approx(4.828427),
+      "routes": [[1, 2]],
+    }
+  ]
+
+  parquet_files = ParquetWriter(output_dir=str(tmp_path / "parquet")).export_from_database(str(db_path))
+  assert "solutions" in parquet_files
+  with duckdb.connect(str(db_path), read_only=True) as conn:
+    pq_rows = conn.execute(
+      f"SELECT kind, quality, cost, stated_cost, routes FROM read_parquet('{parquet_files['solutions']}')"  # noqa: S608
+    ).fetchall()
+  assert pq_rows == [("SOL", "best_known", 4.0, pytest.approx(4.828427), [[1, 2]])]

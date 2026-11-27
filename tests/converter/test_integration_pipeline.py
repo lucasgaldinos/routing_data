@@ -15,7 +15,7 @@ import pytest
 
 from converter.api import merge_v2_payload
 from converter.core.scanner import FileScanner
-from converter.core.transformer import DataTransformer
+from converter.core.transformer import ProblemNormalizer
 from converter.database.operations import DatabaseManager
 from converter.output.json_writer import JSONWriter
 from tsplib_parser.parser import FormatParser
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 def transformed_gr17(tsp_dir: Path) -> dict[str, Any]:
   """Parse and transform gr17.tsp (17 nodes, EXPLICIT LOWER_DIAG_ROW)."""
   parsed: ParseResult = FormatParser().parse_file(str(tsp_dir / "gr17.tsp"))
-  return DataTransformer().transform_problem(parsed)
+  return ProblemNormalizer().transform_problem(parsed)
 
 
 class TestScannerIntegration:
@@ -92,7 +92,7 @@ class TestJSONWriterIntegration:
     EXPECTED: Exact top-level key set, 52 coordinates preserved verbatim.
     """
     parsed: ParseResult = FormatParser().parse_file(str(tsp_dir / "berlin52.tsp"))
-    transformed: dict[str, Any] = DataTransformer().transform_problem(parsed)
+    transformed: dict[str, Any] = ProblemNormalizer().transform_problem(parsed)
 
     writer = JSONWriter(output_dir=str(tmp_path))
     json_path: str = writer.write_problem(transformed, organize_by_type=False)
@@ -129,7 +129,7 @@ class TestJSONWriterIntegration:
     writer = JSONWriter(output_dir=str(tmp_path))
     for file_path in files:
       parsed: ParseResult = FormatParser().parse_file(file_path)
-      transformed: dict[str, Any] = DataTransformer().transform_problem(parsed)
+      transformed: dict[str, Any] = ProblemNormalizer().transform_problem(parsed)
       json_path: str = writer.write_problem(transformed, organize_by_type=True)
       assert Path(json_path).exists()
 
@@ -160,3 +160,57 @@ class TestDatabaseIntegration:
 
     stats: dict[str, Any] = db.get_problem_stats()
     assert stats["total_problems"] == 1
+
+  @pytest.mark.database
+  def test_cvrp_tier1_attributes_survive_parse_to_db(self, tmp_path: Path) -> None:
+    """WHAT: parse -> normalize -> merge -> insert -> load for a DCVRP fixture.
+
+    WHY: CV9 / CV15.2 — ``DISTANCE``, ``VEHICLES``, ``SERVICE_TIME``, and
+    ``DISPLAY_DATA_SECTION`` must survive the full ETL chain into ``cvrp_problems``.
+    EXPECTED: all four Tier-1 fields round-trip with exact values and types.
+    """
+    vrp_path = tmp_path / "Li_21_fixture.vrp"
+    vrp_path.write_text(
+      "\n".join(
+        [
+          "NAME : Li_21_fixture",
+          "TYPE : DCVRP",
+          "DIMENSION : 3",
+          "CAPACITY : 100",
+          "DISTANCE : 1600.5",
+          "VEHICLES : 4",
+          "SERVICE_TIME : 15.0",
+          "EDGE_WEIGHT_TYPE : EUC_2D",
+          "DISPLAY_DATA_TYPE : TWOD_DISPLAY",
+          "NODE_COORD_SECTION",
+          "1 0.0 0.0",
+          "2 3.0 4.0",
+          "3 6.0 8.0",
+          "DISPLAY_DATA_SECTION",
+          "1 10.0 20.0",
+          "2 30.0 40.0",
+          "3 50.0 60.0",
+          "DEMAND_SECTION",
+          "1 0",
+          "2 15",
+          "3 25",
+          "DEPOT_SECTION",
+          "1",
+          "-1",
+          "EOF",
+        ]
+      ),
+      encoding="utf-8",
+    )
+
+    parsed: ParseResult = FormatParser().parse_file(str(vrp_path))
+    transformed: dict[str, Any] = ProblemNormalizer().transform_problem(parsed)
+    db = DatabaseManager(str(tmp_path / "dcvrp.duckdb"))
+    problem_id: int = db.insert_problem(merge_v2_payload(transformed))
+
+    row = db.load(name="Li_21_fixture", type="DCVRP")
+    assert row["id"] == problem_id
+    assert row["max_distance"] == pytest.approx(1600.5)
+    assert row["vehicles"] == 4
+    assert row["service_time"] == pytest.approx(15.0)
+    assert row["display_coords"] == [[10.0, 20.0], [30.0, 40.0], [50.0, 60.0]]

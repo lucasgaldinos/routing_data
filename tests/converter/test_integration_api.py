@@ -1,7 +1,7 @@
 """
 Tests for converter.api.SimpleConverter - High-level API for TSPLIB parsing and conversion.
 
-Tests the actual behavior of SimpleConverter which integrates FormatParser with DataTransformer.
+Tests the actual behavior of SimpleConverter which integrates FormatParser with ProblemNormalizer.
 Based on verified system output.
 """
 
@@ -411,3 +411,103 @@ class TestSimpleConverterIntegration:
     # Hub dimension is consistent regardless of the array-column carrier
     assert gr17["problem_data"]["dimension"] == 17
     assert berlin52["problem_data"]["dimension"] == 52
+
+
+class TestSimpleConverterDirectoryPipeline:
+  """Tests for parallel execution and OVRP solution cost topology in ``SimpleConverter.process_directory``."""
+
+  def test_process_directory_honors_workers_and_uses_parallel_processor(
+    self,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+  ) -> None:
+    """WHAT: ``SimpleConverter.process_directory(..., workers=2)`` uses ``ParallelProcessor``.
+
+    WHY: CV16 — ``process_directory`` previously ignored ``workers`` in a serial loop.
+    EXPECTED: ``ParallelProcessor`` runs with ``max_workers=2`` and ``use_processes=True``;
+    ``workers <= 0`` raises ``ValueError``.
+    """
+    from converter.utils.parallel import ParallelProcessor
+
+    in_dir = tmp_path / "in"
+    in_dir.mkdir()
+    for name in ("p1", "p2"):
+      (in_dir / f"{name}.tsp").write_text(
+        f"NAME : {name}\nTYPE : TSP\nDIMENSION : 3\nEDGE_WEIGHT_TYPE : EUC_2D\n"
+        "NODE_COORD_SECTION\n1 0 0\n2 3 0\n3 3 4\nEOF\n",
+        encoding="utf-8",
+      )
+
+    recorded: list[tuple[int, bool, int]] = []
+    orig_process = ParallelProcessor.process_files_parallel
+
+    def spy_process(
+      self_proc: ParallelProcessor,
+      file_list: list[str],
+      process_func: Any,
+      use_processes: bool = False,
+      **kwargs: Any,
+    ) -> dict[str, Any]:
+      recorded.append((self_proc.max_workers, use_processes, len(file_list)))
+      return orig_process(self_proc, file_list, process_func, use_processes=use_processes, **kwargs)
+
+    monkeypatch.setattr(ParallelProcessor, "process_files_parallel", spy_process)
+
+    conv = SimpleConverter()
+    with pytest.raises(ValueError, match="workers"):
+      conv.process_directory(str(in_dir), str(tmp_path / "bad_out"), workers=0)
+
+    out_dir = tmp_path / "out"
+    stats = conv.process_directory(str(in_dir), str(out_dir), formats=["json", "database"], workers=2)
+    assert recorded == [(2, True, 2)]
+    assert stats["total_files"] == 2
+    assert stats["successful"] == 2
+    assert stats["failed"] == 0
+    assert (out_dir / "routing.duckdb").exists()
+    assert len(list((out_dir / "json").rglob("*.json"))) == 2
+
+  def test_ovrp_sol_canonical_cost_omits_return_to_depot_in_json_and_db_modes(
+    self,
+    tmp_path: Path,
+  ) -> None:
+    """WHAT: ``OVRP`` ``.sol`` canonical cost omits return-to-depot arc in both JSON-only and DB modes.
+
+    WHY: CV16 — hardcoding ``[depot, *route, depot]`` with closed edge evaluation overcounted
+    OVRP routes by the return edge ``d(last, depot)``.
+    EXPECTED: 0->1 (3) + 1->2 (4) = 7.0 (not closed 12.0) in JSON-only and DuckDB+JSON outputs.
+    """
+    import duckdb
+
+    in_dir = tmp_path / "ovrp_in"
+    in_dir.mkdir()
+    (in_dir / "open3.vrp").write_text(
+      "NAME : open3\nTYPE : OVRP\nDIMENSION : 3\nEDGE_WEIGHT_TYPE : EUC_2D\nCAPACITY : 10\n"
+      "NODE_COORD_SECTION\n1 0 0\n2 3 0\n3 3 4\n"
+      "DEMAND_SECTION\n1 0\n2 4\n3 5\n"
+      "DEPOT_SECTION\n1\n-1\nEOF\n",
+      encoding="utf-8",
+    )
+    (in_dir / "open3.sol").write_text("Route #1: 1 2\nCost 999.0\n", encoding="utf-8")
+
+    conv = SimpleConverter()
+
+    json_only_out = tmp_path / "json_only"
+    conv.process_directory(str(in_dir), str(json_only_out), formats=["json"], workers=1)
+    json_doc = json.loads((json_only_out / "json" / "ovrp" / "open3.ovrp.json").read_text(encoding="utf-8"))
+    assert json_doc["tours"] == [
+      {
+        "kind": "SOL",
+        "quality": "best_known",
+        "cost": 7.0,
+        "stated_cost": 999.0,
+        "routes": [[1, 2]],
+      }
+    ]
+
+    db_out = tmp_path / "db_and_json"
+    conv.process_directory(str(in_dir), str(db_out), formats=["database", "json"], workers=1)
+    with duckdb.connect(str(db_out / "routing.duckdb"), read_only=True) as conn:
+      db_row = conn.execute("SELECT cost, stated_cost FROM solutions").fetchone()
+    assert db_row == (7.0, 999.0)
+    db_json_doc = json.loads((db_out / "json" / "ovrp" / "open3.ovrp.json").read_text(encoding="utf-8"))
+    assert db_json_doc["tours"] == json_doc["tours"]

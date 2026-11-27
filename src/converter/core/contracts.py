@@ -14,7 +14,7 @@ Only ``TypedDict`` declarations belong here. No logic, no defaults beyond what a
 ``NotRequired`` marker states, no database access.
 """
 
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from converter.types import SolutionKind, SolutionQuality
 
@@ -45,6 +45,7 @@ class ParsedSolution(TypedDict):
   kind: SolutionKind
   quality: SolutionQuality
   source_file: str
+  stated_cost: float | None
   cost: float | None
   routes: list[list[int]]
 
@@ -59,3 +60,30 @@ class SolutionPayload(ParsedSolution):
   """
 
   problem_id: int | None
+  checksum: NotRequired[str | None]
+
+
+class SkippedSolution(TypedDict):
+  """A duplicate solution skipped during ``DatabaseManager.insert_solutions``."""
+
+  source_file: str
+  reason: str
+  existing_source_file: str
+
+
+class FailedSolution(TypedDict):
+  """A solution that failed validation or insertion."""
+
+  source_file: str
+  error: str
+
+
+class SolutionBatchResult(TypedDict):
+  """Summary returned by ``DatabaseManager.insert_solutions``."""
+
+  successful: list[str]
+  skipped: list[SkippedSolution]
+  failed: list[FailedSolution]
+  total_inserted: int
+  total_skipped: int
+  total_failed: int
