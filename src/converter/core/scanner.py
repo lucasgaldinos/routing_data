@@ -3,10 +3,21 @@
 import logging
 from collections.abc import Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
   from os import stat_result
+
+#: File patterns for TSPLIB / CVRPLIB problem instances.
+PROBLEM_PATTERNS: tuple[str, ...] = ("*.tsp", "*.vrp", "*.atsp", "*.hcp", "*.sop")
+
+#: File patterns for routing solution files (TSPLIB ``*.opt.tour`` / ``*.tour`` and CVRPLIB ``*.sol``).
+SOLUTION_PATTERNS: tuple[str, ...] = ("*.tour", "*.sol")
+
+
+def is_solution_file(file_path: str | Path) -> bool:
+  """Return ``True`` when ``file_path`` has a solution suffix (``.tour`` or ``.sol``)."""
+  return Path(file_path).suffix.lower() in {".tour", ".sol"}
 
 
 class FileScanner:
@@ -48,7 +59,7 @@ class FileScanner:
         Batches of file information dictionaries
     """
     if patterns is None:
-      patterns = ["*.tsp", "*.vrp", "*.atsp", "*.hcp", "*.sop", "*.tour"]
+      patterns = list(PROBLEM_PATTERNS + SOLUTION_PATTERNS)
 
     dir_path = Path(directory)
 
@@ -56,15 +67,15 @@ class FileScanner:
       self.logger.error(msg=f"Directory not found: {directory}")
       return
 
-    # Collect all matching files
-    files = []
+    # Collect all matching files deterministically without duplicates
+    seen: set[Path] = set()
+    files: list[Path] = []
     for pattern in patterns:
-      if recursive:
-        found_files: list[Path] = list(dir_path.rglob(pattern))
-      else:
-        found_files = list(dir_path.glob(pattern))
-
-      files.extend(found_files)
+      found_files: list[Path] = list(dir_path.rglob(pattern) if recursive else dir_path.glob(pattern))
+      for found in sorted(found_files):
+        if found not in seen:
+          seen.add(found)
+          files.append(found)
 
     self.logger.info(msg=f"Found {len(files)} files matching patterns {patterns}")
 
@@ -95,7 +106,7 @@ class FileScanner:
         list of file paths as strings
     """
     if patterns is None:
-      patterns = ["*.tsp", "*.vrp", "*.atsp", "*.hcp", "*.sop", "*.tour"]
+      patterns = list(PROBLEM_PATTERNS + SOLUTION_PATTERNS)
 
     dir_path = Path(directory)
 
@@ -103,18 +114,48 @@ class FileScanner:
       self.logger.error(msg=f"Directory not found: {directory}")
       return []
 
-    # Collect all matching files
-    files = []
+    # Collect all matching files deterministically without duplicates
+    seen: set[str] = set()
+    files: list[str] = []
     for pattern in patterns:
-      if recursive:
-        found_files: list[Path] = list(dir_path.rglob(pattern))
-      else:
-        found_files = list(dir_path.glob(pattern))
-
-      files.extend([str(f) for f in found_files])
+      found_files: list[Path] = list(dir_path.rglob(pattern) if recursive else dir_path.glob(pattern))
+      for found in sorted(found_files):
+        path_str = str(found)
+        if path_str not in seen:
+          seen.add(path_str)
+          files.append(path_str)
 
     self.logger.info(msg=f"Found {len(files)} files")
     return files
+
+  def scan_problem_files(
+    self, directory: str, patterns: list[str] | None = None, recursive: bool = True
+  ) -> list[str]:
+    """Scan ``directory`` for problem files only (excluding ``.tour`` and ``.sol``)."""
+    problem_patterns: list[str] = list(PROBLEM_PATTERNS) if patterns is None else patterns
+    return [
+      p
+      for p in self.scan_files(directory, patterns=problem_patterns, recursive=recursive)
+      if not is_solution_file(p)
+    ]
+
+  def scan_solution_files(
+    self, directory: str, patterns: list[str] | None = None, recursive: bool = True
+  ) -> list[str]:
+    """Scan ``directory`` for solution files (``*.opt.tour`` / ``*.tour`` and ``*.sol``)."""
+    solution_patterns: list[str] = list(SOLUTION_PATTERNS) if patterns is None else patterns
+    return [
+      p
+      for p in self.scan_files(directory, patterns=solution_patterns, recursive=recursive)
+      if is_solution_file(p)
+    ]
+
+  def scan_classified(self, directory: str, recursive: bool = True) -> dict[str, list[str]]:
+    """Scan ``directory`` and partition discovered files into ``problems`` and ``solutions``."""
+    return {
+      "problems": self.scan_problem_files(directory, recursive=recursive),
+      "solutions": self.scan_solution_files(directory, recursive=recursive),
+    }
 
   def _get_file_info(self, file_path: Path) -> dict[str, Any]:
     """
@@ -127,12 +168,14 @@ class FileScanner:
         dictionary with file information
     """
     stat: stat_result = file_path.stat()
+    file_role: Literal["problem", "solution"] = "solution" if is_solution_file(file_path) else "problem"
 
     return {
       "file_path": str(file_path),
       "file_name": file_path.name,
       "file_extension": file_path.suffix,
       "file_size": stat.st_size,
+      "file_role": file_role,
       "problem_type": self._detect_problem_type(file_path.suffix),
       "parent_directory": file_path.parent.name,
     }
@@ -154,6 +197,7 @@ class FileScanner:
       ".hcp": "HCP",
       ".sop": "SOP",
       ".tour": "TOUR",
+      ".sol": "SOL",
     }
 
     return type_map.get(extension.lower(), "UNKNOWN")

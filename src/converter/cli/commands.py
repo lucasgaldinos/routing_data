@@ -8,14 +8,14 @@ from typing import Any, Literal
 import click
 
 from .. import __version__
-from ..core.scanner import FileScanner
+from ..core.pipeline_runner import run_processing_pipeline
+from ..core.scanner import PROBLEM_PATTERNS, SOLUTION_PATTERNS, FileScanner
+from ..core.solutions import candidate_solution_files
 from ..database.operations import DatabaseManager
 from ..output.json_writer import JSONWriter
 from ..output.parquet_writer import ParquetWriter
 from ..utils.logging import setup_logging
-from ..utils.parallel import ParallelProcessor
 from ..utils.update import UpdateManager
-from ..utils.worker_functions import process_file_for_parallel
 
 
 @click.group()
@@ -84,42 +84,72 @@ def process(
     scanner = FileScanner(batch_size=batch_size, logger=logger)
     json_writer = JSONWriter(str(Path(output) / "json"), logger=logger)
 
-    # Get file patterns
+    # Get file patterns, partitioning problems and solutions (CV10 A5a)
     if types:
-      patterns = [f"*.{t.lower()}" for t in types]
+      prob_types = [t for t in types if t.upper() not in {"TOUR", "SOL"}]
+      sol_types = [t for t in types if t.upper() in {"TOUR", "SOL"}]
+      patterns = [f"*.{t.lower()}" for t in prob_types]
+      sol_patterns = [f"*.{t.lower()}" for t in sol_types]
     else:
-      patterns = ["*.tsp", "*.vrp", "*.atsp", "*.hcp", "*.sop"]
+      patterns = list(PROBLEM_PATTERNS)
+      sol_patterns = list(SOLUTION_PATTERNS)
 
     # Scan for files from multiple sources
     logger.info(f"Scanning for files with patterns: {patterns}")
-    file_list = []
+    file_list: list[str] = []
+    solution_files: list[str] = []
 
-    # Primary input directory
-    files_from_input = scanner.scan_files(directory=input, patterns=patterns)
-    file_list.extend(files_from_input)
-    logger.info(f"Found {len(files_from_input)} files in {input}")
+    if patterns:
+      files_from_input = scanner.scan_problem_files(directory=input, patterns=patterns)
+      file_list.extend(files_from_input)
+      logger.info(f"Found {len(files_from_input)} problem files in {input}")
+    if sol_patterns:
+      solution_files.extend(scanner.scan_solution_files(directory=input, patterns=sol_patterns))
 
-    # Additional CVRPLIB directory (if exists)
+    # Additional CVRPLIB directory (if exists and distinct from input)
     # Calculate path: datasets_raw/zips/all_problems -> datasets_raw -> datasets_raw/cvrplib
     input_path = Path(input)
     raw_base: Path = input_path.parent.parent if "all_problems" in str(input_path) else input_path.parent
     cvrplib_path: Path = raw_base / "cvrplib"
-    if cvrplib_path.exists():
-      files_from_cvrplib = scanner.scan_files(str(cvrplib_path), patterns)
-      file_list.extend(files_from_cvrplib)
-      logger.info(f"Found {len(files_from_cvrplib)} files in {cvrplib_path}")
+    if cvrplib_path.exists() and cvrplib_path.resolve() != input_path.resolve():
+      if patterns:
+        files_from_cvrplib = scanner.scan_problem_files(str(cvrplib_path), patterns=patterns)
+        file_list.extend(files_from_cvrplib)
+        logger.info(f"Found {len(files_from_cvrplib)} problem files in {cvrplib_path}")
+      if sol_patterns:
+        solution_files.extend(scanner.scan_solution_files(str(cvrplib_path), patterns=sol_patterns))
+
+    # Forward-discover candidate solutions for scanned problems when --types filtered out solution patterns
+    if types and not sol_patterns:
+      for prob_path in file_list:
+        solution_files.extend(str(c) for c in candidate_solution_files(prob_path))
 
     # Filter out MDVRP files (exclude datasets_raw/umalaga/mdvrp/)
     file_list = [f for f in file_list if "/mdvrp/" not in f and "/mdvrp-converted/" not in f]
+    # Deduplicate solution files deterministically
+    seen_solutions: set[str] = set()
+    deduped_solutions: list[str] = []
+    for sol_path in solution_files:
+      if "/mdvrp/" in sol_path or "/mdvrp-converted/" in sol_path:
+        continue
+      resolved_sol = str(Path(sol_path).resolve())
+      if resolved_sol not in seen_solutions:
+        seen_solutions.add(resolved_sol)
+        deduped_solutions.append(sol_path)
+    solution_files = deduped_solutions
 
-    logger.info(f"Total: {len(file_list)} files to process (MDVRP excluded)")
+    logger.info(
+      f"Total: {len(file_list)} problem files and {len(solution_files)} solution files to process (MDVRP excluded)"
+    )
 
-    if not file_list:
+    if not file_list and not solution_files:
       logger.warning("No files found to process")
       return
 
-    # Check for updates if not forcing
-    if not force:
+    # Check for updates if not forcing (problems tracked in file_tracking)
+    if not file_list:
+      files_to_process: list[str] = []
+    elif not force:
       logger.info("Checking for changed files...")
       update_stats = update_manager.perform_incremental_update(file_list, force=False)
       files_to_process = update_stats["processed"]
@@ -133,62 +163,45 @@ def process(
       files_to_process = file_list
       logger.info("Force mode: processing all files")
 
-    if not files_to_process:
+    if not files_to_process and not solution_files:
       logger.info("No files need processing")
       return
 
-    # Use ParallelProcessor for both parallel and sequential processing
-    # Sequential mode: workers=1, Parallel mode: workers=N
-    effective_workers = workers if (parallel and len(files_to_process) > 1) else 1
+    pipeline_res = run_processing_pipeline(
+      files_to_process=files_to_process,
+      solution_files=solution_files,
+      all_problem_paths=file_list,
+      output_dir=output,
+      workers=workers,
+      parallel=parallel,
+      batch_size=batch_size,
+      db_manager=db_manager,
+      json_writer=json_writer,
+      logger=logger,
+    )
 
-    processor = ParallelProcessor(max_workers=effective_workers, batch_size=batch_size, logger=logger)
+    results = pipeline_res["parallel_results"]
+    batch_result = pipeline_res["db_batch_result"] or {"total_inserted": 0, "total_failed": 0}
+    sol_batch_result = pipeline_res["sol_batch_result"] or {
+      "total_inserted": 0,
+      "total_skipped": 0,
+      "total_failed": 0,
+    }
+    solution_payloads = pipeline_res["solution_payloads"]
+    json_write_successful = pipeline_res["json_successful"]
+    json_write_failed = pipeline_res["json_failed"]
+    effective_workers = pipeline_res["effective_workers"]
+    use_processes = pipeline_res["use_processes"]
 
-    # Use ProcessPoolExecutor for CPU-bound work (parsing/transformation)
-    # This bypasses Python's GIL for true parallelism
-    use_processes = effective_workers > 1  # Only use processes for parallel mode
-
-    # Call worker function with output_dir parameter
-    from functools import partial
-
-    worker_func = partial(process_file_for_parallel, output_dir=str(output))
-
-    results = processor.process_files_parallel(files_to_process, worker_func, use_processes=use_processes)
-
-    # Post-process results: Write to database and JSON
-    logger.info("Writing results to database and JSON files...")
-
-    # Filter successful results for batch processing
-    successful_results = [r for r in results.get("results", []) if r.get("success")]
-
-    # BATCH DATABASE INSERT (single transaction for all files)
-    # This eliminates connection/transaction overhead: 113 files x 1.5s → ~10s total
-    batch_result = db_manager.insert_problems_batch(successful_results)
-
-    # PARALLEL JSON WRITES (I/O-bound, can use ThreadPoolExecutor)
-    # Overlaps disk I/O for multiple files simultaneously
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-
-    json_write_successful = 0
-    json_write_failed = 0
-
-    with ThreadPoolExecutor(max_workers=min(4, effective_workers)) as json_executor:
-      # Submit all JSON write tasks
-      json_futures = {
-        json_executor.submit(json_writer.write_problem, result["transformed_data"]): result
-        for result in successful_results
-      }
-
-      # Collect results as they complete
-      for future in as_completed(json_futures):
-        result = json_futures[future]
-        try:
-          future.result()  # Raises exception if write failed
-          json_write_successful += 1
-        except Exception as e:
-          json_write_failed += 1
-          logger.error(f"Failed to write JSON for {result['file_path']}: {e}")
-
+    orphan_count = sum(1 for p in solution_payloads if p["problem_id"] is None)
     logger.info(f"Database writes: {batch_result['total_inserted']} successful, {batch_result['total_failed']} failed")
+    logger.info(
+      "Solution writes: %d inserted, %d skipped, %d failed (%d orphan)",
+      sol_batch_result["total_inserted"],
+      sol_batch_result["total_skipped"],
+      sol_batch_result["total_failed"],
+      orphan_count,
+    )
     logger.info(f"JSON writes: {json_write_successful} successful, {json_write_failed} failed")
 
     # Log results with mode indicator

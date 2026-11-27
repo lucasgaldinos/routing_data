@@ -16,7 +16,7 @@ import pytest
 
 from converter.api import merge_v2_payload
 from converter.core.scanner import FileScanner
-from converter.core.transformer import DataTransformer
+from converter.core.transformer import ProblemNormalizer
 from converter.database.operations import DatabaseManager
 from converter.output.json_writer import JSONWriter
 from tsplib_parser.parser import FormatParser
@@ -44,7 +44,7 @@ def test_full_pipeline_scan_parse_transform_write(tmp_path: Path, test_data_dir:
 
   scanner = FileScanner()
   parser = FormatParser()
-  transformer = DataTransformer()
+  transformer = ProblemNormalizer()
   writer = JSONWriter(output_dir=str(json_dir))
   db = DatabaseManager(str(db_path))
 

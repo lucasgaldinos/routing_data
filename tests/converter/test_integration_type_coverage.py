@@ -29,6 +29,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
+from converter.core.solutions import Linked, link_solution
 from converter.database.operations import DatabaseManager
 from converter.utils.worker_functions import process_file_for_parallel
 
@@ -146,47 +147,81 @@ def test_explicit_atsp_matrix_round_trips(datasets_raw_dir: Path, tmp_path: Path
 @pytest.mark.requires_dataset
 @pytest.mark.database
 def test_tour_file_is_refused_by_the_write_path(datasets_raw_dir: Path, tmp_path: Path) -> None:
-  """WHAT: a ``TYPE : TOUR`` file, characterisation of current behaviour.
+  """WHAT: a ``TYPE : TOUR`` file is classified as a solution by the worker and refused as a problem.
 
-  WHY: 82 corpus files are ``*.opt.tour``. The schema has no home for them, and
-  the refusal is what destroys a mixed batch (train of CV9 item 1).
-
-  EXPECTED: the worker parses it (``type == 'TOUR'``) and the insert reports a
-  ``DatabaseError`` instead of storing it. Target behaviour, pending the CV9
-  modelling decision, is asserted in the xfail below.
+  WHY: 82 corpus files are ``*.opt.tour``. The worker now classifies them as
+  ``role='solution'`` so they route to ``insert_solutions`` instead of
+  poisoning problem batches, while ``insert_problems_batch`` still refuses a
+  direct ``TOUR`` problem payload.
+  EXPECTED: worker emits ``role == 'solution'``; passing a ``TOUR`` problem
+  payload to ``insert_problems_batch`` still fails with ``Unsupported problem type 'TOUR'``.
   """
   payload = _worker_payload(datasets_raw_dir, "zips/all_problems/tour/alb1000.opt.tour", tmp_path)
-  problem_data = payload["problem_data"]
-  assert isinstance(problem_data, dict)
-  assert problem_data["type"] == "TOUR"
+  assert payload.get("role") == "solution"
 
   manager = DatabaseManager(db_path=str(tmp_path / "tour.duckdb"))
-  result = manager.insert_problems_batch([payload])
+  refused_result = manager.insert_problems_batch(
+    [
+      {
+        "success": True,
+        "file_path": "alb1000.opt.tour",
+        "problem_data": {"name": "alb1000", "type": "TOUR", "dimension": 1000},
+      }
+    ]
+  )
 
-  assert result["total_inserted"] == 0
-  assert result["total_failed"] == 1
-  assert "Unsupported problem type 'TOUR'" in result["failed"][0]["error"]
+  assert refused_result["total_inserted"] == 0
+  assert refused_result["total_failed"] == 1
+  assert "Unsupported problem type 'TOUR'" in refused_result["failed"][0]["error"]
 
 
 @pytest.mark.requires_dataset
-@pytest.mark.xfail(
-  strict=True,
-  reason="CV9: a tour file is the solution of its instance; the schema has no solutions table yet.",
-)
 @pytest.mark.database
 def test_tour_file_should_be_storable(datasets_raw_dir: Path, tmp_path: Path) -> None:
-  """WHAT: target behaviour for ``*.opt.tour``.
+  """WHAT: target behaviour for ``*.opt.tour`` (CV10 A5a — un-xfailed).
 
   WHY: TSPLIB95 ships tours as ``<instance>.opt.tour`` (``docs/reference/tsplib95_format.md``
-  §1.2.7 and the instance catalogue), and ``DataTransformer.find_solution_file``
-  already resolves them that way — the database is the only layer that disagrees.
+  §1.2.7 and the instance catalogue), and ``candidate_solution_files`` /
+  ``link_solution`` + ``insert_solutions`` now store them against their instance.
 
-  EXPECTED: the tour is stored, not rejected.
+  EXPECTED: ``alb1000.hcp`` is stored in ``problems``, ``alb1000.opt.tour`` is
+  classified as a solution, linked to ``alb1000``, and stored in ``solutions``
+  with ``has_solution = TRUE``.
   """
-  payload = _worker_payload(datasets_raw_dir, "zips/all_problems/tour/alb1000.opt.tour", tmp_path)
+  hcp_payload = _worker_payload(datasets_raw_dir, "problems/hcp/alb1000.hcp", tmp_path)
+  tour_payload = _worker_payload(datasets_raw_dir, "zips/all_problems/tour/alb1000.opt.tour", tmp_path)
+  assert tour_payload.get("role") == "solution"
+
   manager = DatabaseManager(db_path=str(tmp_path / "tour_target.duckdb"))
-  result = manager.insert_problems_batch([payload])
-  assert result["total_inserted"] == 1, result["failed"]
+  prob_result = manager.insert_problems_batch([hcp_payload])
+  assert prob_result["total_inserted"] == 1, prob_result["failed"]
+
+  _, problems_by_stem = manager.load_solution_context()
+  parsed = tour_payload["solution"]
+  assert isinstance(parsed, dict)
+  link = link_solution(parsed, problems_by_stem)  # type: ignore[arg-type]
+  assert isinstance(link, Linked)
+
+  sol_result = manager.insert_solutions(
+    [
+      {
+        "kind": parsed["kind"],
+        "quality": parsed["quality"],
+        "source_file": parsed["source_file"],
+        "stated_cost": parsed["stated_cost"],
+        "cost": parsed["cost"],
+        "routes": parsed["routes"],
+        "problem_id": link.problem_id,
+        "checksum": tour_payload["checksum"],  # type: ignore[typeddict-item]
+      }
+    ]
+  )
+  assert sol_result["total_inserted"] == 1, sol_result["failed"]
+  assert manager.load("alb1000", "HCP")["has_solution"] is True
+  stored_sol = manager.load_solution(link.problem_id)
+  assert stored_sol is not None
+  assert stored_sol["kind"] == "OPT_TOUR"
+  assert len(stored_sol["routes"][0]) == 1000
 
 
 @pytest.mark.database

@@ -14,6 +14,8 @@ from typing import Any
 
 from tsplib_parser.parser import FormatParser
 
+from .core.pipeline_runner import run_processing_pipeline
+from .core.scanner import FileScanner
 from .core.transformer import NormalizedProblemData, ProblemNormalizer
 from .database.operations import DatabaseManager
 from .output.json_writer import JSONWriter
@@ -118,15 +120,15 @@ class SimpleConverter:
     """
     if formats is None:
       formats = ["json"]
+    if workers <= 0:
+      raise ValueError(f"workers must be at least 1, got {workers}")
 
-    input_path = Path(input_dir)
     output_path = Path(output_dir)
 
-    # Find TSPLIB files
-    patterns: list[str] = ["*.tsp", "*.vrp", "*.atsp", "*.hcp", "*.sop", "*.tour"]
-    files: list[Path] = []
-    for pattern in patterns:
-      files.extend(input_path.glob(f"**/{pattern}"))
+    # Classify problem vs solution files (CV10 A5a)
+    classified = FileScanner(logger=self.logger).scan_classified(input_dir)
+    problem_files: list[str] = classified["problems"]
+    solution_files: list[str] = classified["solutions"]
 
     # Initialize outputs
     json_writer: JSONWriter | None = None
@@ -138,34 +140,32 @@ class SimpleConverter:
     if "database" in formats:
       db_manager = DatabaseManager(str(output_path / "routing.duckdb"), logger=self.logger)
 
-    # Process files
-    successful = 0
-    failed = 0
+    pipeline_res = run_processing_pipeline(
+      files_to_process=problem_files,
+      solution_files=solution_files,
+      all_problem_paths=problem_files,
+      output_dir=output_path,
+      workers=workers,
+      parallel=workers > 1,
+      db_manager=db_manager,
+      json_writer=json_writer,
+      logger=self.logger,
+    )
 
-    for file_path in files:
-      try:
-        # Parse and transform
-        data: NormalizedProblemData = self.parse_file(str(file_path))
-
-        # Write outputs
-        if json_writer:
-          json_writer.write_problem(data)
-
-        if db_manager:
-          db_manager.insert_problem(merge_v2_payload(data))
-
-        successful += 1
-        self.logger.info(f"Processed: {file_path.name}")
-
-      except Exception as e:
-        failed += 1
-        self.logger.error(f"Failed to process {file_path}: {e}")
-
+    sol_batch = pipeline_res["sol_batch_result"]
+    successful = pipeline_res["problem_success"] + (sol_batch["total_inserted"] if sol_batch else 0)
+    failed = (
+      pipeline_res["parse_failed"]
+      + pipeline_res["problem_failed"]
+      + (sol_batch["total_failed"] if sol_batch else 0)
+      + pipeline_res["json_failed"]
+    )
+    total_inputs = pipeline_res["total_inputs"]
     return {
-      "total_files": len(files),
+      "total_files": total_inputs,
       "successful": successful,
       "failed": failed,
-      "success_rate": successful / len(files) if files else 0,
+      "success_rate": successful / total_inputs if total_inputs else 0,
     }
 
 

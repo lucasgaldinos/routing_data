@@ -421,3 +421,80 @@ class TestCLIIntegration:
     assert result.exit_code == 0
     # Verbose mode should show more logging
     assert "INFO" in result.output or "DEBUG" in result.output
+
+  @pytest.mark.database
+  @pytest.mark.cli
+  def test_process_links_solutions_stores_orphans_and_writes_json_tours(
+    self, cli_runner: CliRunner, tmp_path: Path
+  ) -> None:
+    """WHAT: run ``converter process`` on a directory with problems, linked solutions, and an orphan ``.sol``.
+
+    WHY: CV10 A5a/A6 — solution files must not poison problem batches; linked
+    solutions populate ``solutions``, flip ``has_solution = TRUE``, and populate
+    JSON ``tours``; unmatched solutions land as orphans with ``cost IS NULL``.
+    EXPECTED: exit code 0, ``integrity_failures() == []``, linked + orphan rows
+    stored, and JSON ``tours`` carries ``kind``, ``quality``, ``cost``,
+    ``stated_cost``, ``routes``.
+    """
+    import json
+
+    import duckdb
+
+    from converter.database.operations import DatabaseManager
+
+    in_dir = tmp_path / "problems"
+    tsp_dir = in_dir / "tsp"
+    tour_dir = in_dir / "tour"
+    tsp_dir.mkdir(parents=True)
+    tour_dir.mkdir(parents=True)
+
+    (tsp_dir / "tri.tsp").write_text(
+      "\n".join(
+        [
+          "NAME : tri",
+          "TYPE : TSP",
+          "DIMENSION : 3",
+          "EDGE_WEIGHT_TYPE : EUC_2D",
+          "NODE_COORD_SECTION",
+          "1 0.0 0.0",
+          "2 3.0 4.0",
+          "3 3.0 0.0",
+          "EOF",
+        ]
+      ),
+      encoding="utf-8",
+    )
+    (tour_dir / "tri.opt.tour").write_text(
+      "NAME : tri.opt\nTYPE : TOUR\nCOMMENT : Optimal (999)\nTOUR_SECTION\n1\n2\n3\n-1\nEOF\n",
+      encoding="utf-8",
+    )
+    (in_dir / "orphan_case.sol").write_text("Route #1: 1 2\nCost 123.45\n", encoding="utf-8")
+
+    out_dir = tmp_path / "out"
+    result = cli_runner.invoke(cli, ["process", "-i", str(in_dir), "-o", str(out_dir), "--no-parallel"])
+    assert result.exit_code == 0, result.output
+
+    db_path = out_dir / "db" / "routing.duckdb"
+    db = DatabaseManager(str(db_path))
+    assert db.integrity_failures() == []
+    assert db.load("tri", "TSP")["has_solution"] is True
+
+    with duckdb.connect(str(db_path), read_only=True) as conn:
+      rows = conn.execute(
+        "SELECT problem_id IS NOT NULL, kind, stated_cost, cost FROM solutions ORDER BY kind"
+      ).fetchall()
+    assert rows == [
+      (True, "OPT_TOUR", 999.0, 12.0),
+      (False, "SOL", pytest.approx(123.45), None),
+    ]
+
+    tri_json = json.loads((out_dir / "json" / "tsp" / "tri.tsp.json").read_text(encoding="utf-8"))
+    assert tri_json["tours"] == [
+      {
+        "kind": "OPT_TOUR",
+        "quality": "proven_optimal",
+        "cost": 12.0,
+        "stated_cost": 999.0,
+        "routes": [[0, 1, 2]],
+      }
+    ]

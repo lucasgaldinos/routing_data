@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from converter.core.scanner import FileScanner
+from converter.core.scanner import FileScanner, is_solution_file
 
 
 @pytest.fixture
@@ -351,3 +351,35 @@ class TestFileScannerIntegration:
       assert file_info["file_extension"] in [".tsp", ".vrp", ".atsp", ".hcp", ".sop", ".tour"]
       assert file_info["problem_type"] in ["TSP", "VRP", "ATSP", "HCP", "SOP", "TOUR"]
       assert file_info["file_size"] > 0
+
+
+def test_scanner_classifies_problems_and_solutions_separately(tmp_path: Path) -> None:
+  """WHAT: ``scan_problem_files``, ``scan_solution_files``, and ``scan_classified``.
+
+  WHY: CV10 A5a — ``.opt.tour`` and ``.sol`` files are solutions, not problem
+  rows, and must never enter ``insert_problems_batch``.
+  EXPECTED: ``scan_problem_files`` excludes ``.opt.tour`` / ``.sol`` while
+  ``scan_solution_files`` collects both and ``_get_file_info`` tags ``file_role``.
+  """
+  (tmp_path / "a.tsp").write_text("NAME: a\n", encoding="utf-8")
+  (tmp_path / "b.vrp").write_text("NAME: b\n", encoding="utf-8")
+  (tmp_path / "b.sol").write_text("Route #1: 1\nCost 1\n", encoding="utf-8")
+  (tmp_path / "a.opt.tour").write_text("TYPE: TOUR\nTOUR_SECTION\n1\n-1\n", encoding="utf-8")
+
+  assert is_solution_file("a.opt.tour") is True
+  assert is_solution_file("b.sol") is True
+  assert is_solution_file("a.tsp") is False
+
+  scanner = FileScanner()
+  classified = scanner.scan_classified(str(tmp_path))
+  assert [Path(p).name for p in classified["problems"]] == ["a.tsp", "b.vrp"]
+  assert [Path(p).name for p in classified["solutions"]] == ["a.opt.tour", "b.sol"]
+
+  batches = list(scanner.scan_directory(str(tmp_path)))
+  roles = {info["file_name"]: info["file_role"] for batch in batches for info in batch}
+  assert roles == {
+    "a.tsp": "problem",
+    "b.vrp": "problem",
+    "a.opt.tour": "solution",
+    "b.sol": "solution",
+  }
