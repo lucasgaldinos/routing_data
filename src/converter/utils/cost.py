@@ -172,19 +172,25 @@ def _coord_distance(
   return _distance
 
 
-def _route_length(route: Sequence[int], distance: Callable[[int, int], int]) -> float:
-  """Length of one closed route under a 0-based edge-weight callable.
+def _route_length(
+  route: Sequence[int],
+  distance: Callable[[int, int], int],
+  *,
+  closed: bool = True,
+) -> float:
+  """Length of one route under a 0-based edge-weight callable.
 
-  TSPLIB tours are open in the file (the start node is not repeated), so the
-  closing edge back to the start is part of the tour length; it is added
-  unless the route already repeats its first node.
+  When ``closed`` is ``True`` (TSPLIB tours and standard closed CVRP routes),
+  adds the closing edge back to ``route[0]`` unless ``route[0] == route[-1]``.
+  When ``closed`` is ``False`` (open VRP / ``OVRP`` routes ``[depot, *nodes]``),
+  sums consecutive arcs only without returning to ``route[0]``.
   """
   if len(route) < 2:
     return 0.0
   total: int = 0
   for i in range(len(route) - 1):
     total += distance(route[i], route[i + 1])
-  if route[0] != route[-1]:
+  if closed and route[0] != route[-1]:
     total += distance(route[-1], route[0])
   return float(total)
 
@@ -244,6 +250,7 @@ def compute_routes_cost(
   coords: Sequence[Sequence[float]] | None = None,
   edge_weight_type: str | None = None,
   special: Callable[[Sequence[float], Sequence[float]], int] | None = None,
+  closed: bool = True,
 ) -> float | None:
   """Compute the total cost of solution routes from the problem's weight data.
 
@@ -291,7 +298,7 @@ def compute_routes_cost(
 
   if distance is None:
     return None
-  return sum(_route_length(route, distance) for route in routes)
+  return sum(_route_length(route, distance, closed=closed) for route in routes)
 
 
 # ---------------------------------------------------------------------------

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from converter.api import merge_v2_payload
-from converter.core.transformer import DataTransformer
+from converter.core.transformer import ProblemNormalizer
 from converter.database.operations import DatabaseManager
 from converter.output.json_writer import JSONWriter
 from tsplib_parser.cordeau import CordeauConverter, CordeauParser
@@ -154,7 +154,7 @@ class TestCordeauIntegration:
     parsed_data: ParseResult = format_parser.parse_file(output_path)
 
     # Transform
-    transformer = DataTransformer(logger=logging.getLogger(__name__))
+    transformer = ProblemNormalizer(logger=logging.getLogger(__name__))
     transformed: dict[str, Any] = transformer.transform_problem(parsed_data)
 
     # Validate transformation
@@ -190,7 +190,7 @@ class TestCordeauIntegration:
     parsed_data: ParseResult = format_parser.parse_file(output_path)
 
     # Step 4: Transform (v2 array-column payload)
-    transformer = DataTransformer(logger=logging.getLogger(__name__))
+    transformer = ProblemNormalizer(logger=logging.getLogger(__name__))
     transformed: dict[str, Any] = transformer.transform_problem(problem_data=parsed_data)
 
     # Step 5: Insert via the v2 write path. `insert_problem` consumes the
@@ -207,8 +207,7 @@ class TestCordeauIntegration:
     db_manager.insert_problem(problem_data=merge_v2_payload(data=transformed))
 
     # Step 6: Verify against the v2 shape — hub (name, type) + the
-    # self-contained cvrp_problems row. v2 has no `vehicles` column, so it
-    # is intentionally not asserted (Cordeau's m lives only in the COMMENT).
+    # self-contained cvrp_problems row, including Tier-1 attributes.
     row = db_manager.load(name=filename, type=problem.type_name)
     assert row["name"] == filename  # hub
     # Storage preserves the declared problem type (MDVRP) in the hub
@@ -217,6 +216,7 @@ class TestCordeauIntegration:
     assert row["has_solution"] is False  # hub satellite flag
     assert row["dimension"] == problem.dimension  # cvrp_problems
     assert row["capacity"] == problem.depot_constraints[0].max_load
+    assert row["vehicles"] == problem.num_vehicles * problem.num_depots
     assert len(row["demands"]) == problem.dimension
     assert row["depots"] == transformed["depots"]
     assert len(row["depots"]) == problem.num_depots
@@ -242,7 +242,7 @@ class TestCordeauIntegration:
     parsed_data: ParseResult = format_parser.parse_file(file_path=output_path)
 
     # Transform
-    transformer = DataTransformer(logger=logging.getLogger(__name__))
+    transformer = ProblemNormalizer(logger=logging.getLogger(__name__))
     transformed: dict[str, Any] = transformer.transform_problem(problem_data=parsed_data)
 
     # Write JSON. JSONWriter.organize_by_type defaults to True, so the file

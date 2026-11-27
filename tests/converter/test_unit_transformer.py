@@ -1,7 +1,7 @@
 """
-Tests for converter.core.transformer.DataTransformer - Data transformation logic.
+Tests for converter.core.transformer.ProblemNormalizer - Data transformation logic.
 
-Tests the actual behavior of DataTransformer which normalizes and enriches parsed data.
+Tests the actual behavior of ProblemNormalizer which normalizes and enriches parsed data.
 Based on verified system output.
 """
 
@@ -10,20 +10,20 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from converter.core.transformer import DataTransformer
+from converter.core.transformer import ProblemNormalizer
 from tsplib_parser.parser import FormatParser
 
 if TYPE_CHECKING:
   from tsplib_parser.types import ParseResult
 
 
-class TestDataTransformerBasic:
-  """Test basic DataTransformer functionality."""
+class TestProblemNormalizerBasic:
+  """Test basic ProblemNormalizer functionality."""
 
   @pytest.fixture
-  def transformer(self) -> DataTransformer:
-    """Create DataTransformer instance."""
-    return DataTransformer()
+  def transformer(self) -> ProblemNormalizer:
+    """Create ProblemNormalizer instance."""
+    return ProblemNormalizer()
 
   @pytest.fixture
   def parsed_data(self, dataset_path: Callable[..., str]) -> "ParseResult":
@@ -33,7 +33,7 @@ class TestDataTransformerBasic:
 
   @pytest.mark.requires_dataset
   def test_transform_problem_returns_expected_keys(
-    self, transformer: DataTransformer, parsed_data: "ParseResult"
+    self, transformer: ProblemNormalizer, parsed_data: "ParseResult"
   ) -> None:
     """
     WHAT: Test that transform_problem returns the schema-v2 payload keys
@@ -63,7 +63,7 @@ class TestDataTransformerBasic:
 
   @pytest.mark.requires_dataset
   def test_transform_problem_enriches_problem_data(
-    self, transformer: DataTransformer, parsed_data: "ParseResult"
+    self, transformer: ProblemNormalizer, parsed_data: "ParseResult"
   ) -> None:
     """
     WHAT: Test that transform_problem enriches problem_data with file info
@@ -80,13 +80,13 @@ class TestDataTransformerBasic:
 
   @pytest.mark.requires_dataset
   def test_transform_problem_emits_array_columns_not_nodes(
-    self, transformer: DataTransformer, dataset_path: Callable[..., str]
+    self, transformer: ProblemNormalizer, dataset_path: Callable[..., str]
   ) -> None:
     """
     WHAT: Test that transform_problem surfaces normalized node data as array columns
     WHY: Schema v2 (Decision 3) drops the v1 ``nodes`` row-list; per-node data is
         carried as coords / display_coords / demands / depots. Per-node field
-        normalization itself is covered by TestDataTransformerNodeNormalization.
+        normalization itself is covered by TestProblemNormalizerNodeNormalization.
     EXPECTED: A coordinate problem yields coords/display_coords of length == dimension;
         the ``nodes`` top-level key is absent
     DATA: berlin52.tsp (EUC_2D, 52 nodes)
@@ -107,7 +107,7 @@ class TestDataTransformerBasic:
 
   @pytest.mark.requires_dataset
   def test_transform_problem_preserves_node_count(
-    self, transformer: DataTransformer, dataset_path: Callable[..., str]
+    self, transformer: ProblemNormalizer, dataset_path: Callable[..., str]
   ) -> None:
     """
     WHAT: Test that transformation preserves node count
@@ -128,7 +128,7 @@ class TestDataTransformerBasic:
     assert output_count == result["problem_data"]["dimension"]
 
   @pytest.mark.requires_dataset
-  def test_transform_problem_with_file_info(self, transformer: DataTransformer, parsed_data: "ParseResult") -> None:
+  def test_transform_problem_with_file_info(self, transformer: ProblemNormalizer, parsed_data: "ParseResult") -> None:
     """
     WHAT: Test transform_problem with additional file_info parameter
     WHY: Should merge file_info into metadata
@@ -145,23 +145,23 @@ class TestDataTransformerBasic:
     assert metadata["detected_type"] == "TSP"
 
 
-class TestDataTransformerJSONFormat:
-  """Test DataTransformer.to_json_format() method."""
+class TestProblemNormalizerJSONFormat:
+  """Test ProblemNormalizer.to_json_format() method."""
 
   @pytest.fixture
-  def transformer(self) -> DataTransformer:
-    """Create DataTransformer instance."""
-    return DataTransformer()
+  def transformer(self) -> ProblemNormalizer:
+    """Create ProblemNormalizer instance."""
+    return ProblemNormalizer()
 
   @pytest.fixture
-  def transformed_data(self, transformer: DataTransformer, dataset_path: Callable[..., str]) -> dict[str, Any]:
+  def transformed_data(self, transformer: ProblemNormalizer, dataset_path: Callable[..., str]) -> dict[str, Any]:
     """Get transformed data for JSON format tests."""
     parser = FormatParser()
     parsed: ParseResult = parser.parse_file(dataset_path("tsp", "gr17.tsp"))
     return transformer.transform_problem(parsed)
 
   def test_to_json_format_renames_problem_data(
-    self, transformer: DataTransformer, transformed_data: dict[str, Any]
+    self, transformer: ProblemNormalizer, transformed_data: dict[str, Any]
   ) -> None:
     """
     WHAT: Test that to_json_format renames 'problem_data' to 'problem'
@@ -176,7 +176,7 @@ class TestDataTransformerJSONFormat:
     assert json_format["problem"] == transformed_data["problem_data"]
 
   def test_to_json_format_preserves_data_tours_metadata(
-    self, transformer: DataTransformer, transformed_data: dict[str, Any]
+    self, transformer: ProblemNormalizer, transformed_data: dict[str, Any]
   ) -> None:
     """
     WHAT: Test that to_json_format preserves the v2 payload
@@ -197,7 +197,7 @@ class TestDataTransformerJSONFormat:
 
   def test_to_json_format_returns_expected_keys(
     self,
-    transformer: DataTransformer,
+    transformer: ProblemNormalizer,
     transformed_data: dict[str, Any]
   ) -> None:
     """
@@ -226,15 +226,15 @@ class TestDataTransformerJSONFormat:
     assert "nodes" not in json_format
 
 
-class TestDataTransformerCoordAndMatrixHandling:
+class TestProblemNormalizerCoordAndMatrixHandling:
   """Test schema-v2 coordinate and explicit matrix transformation."""
 
   @pytest.fixture
-  def transformer(self) -> DataTransformer:
-    """Create DataTransformer instance."""
-    return DataTransformer()
+  def transformer(self) -> ProblemNormalizer:
+    """Create ProblemNormalizer instance."""
+    return ProblemNormalizer()
 
-  def test_explicit_problem_with_display_coords_preserves_display_coords(self, transformer: DataTransformer) -> None:
+  def test_explicit_problem_with_display_coords_preserves_display_coords(self, transformer: ProblemNormalizer) -> None:
     """
     WHAT: Transform an EXPLICIT problem that has display_coords but no node coords
     WHY: Fixes PB13 — display coordinates must be preserved even when coords is None
@@ -283,7 +283,7 @@ class TestDataTransformerCoordAndMatrixHandling:
     assert transformed["display_coords"] == [[10.0, 20.0], [30.0, 40.0], [50.0, 60.0]]
     assert transformed["edge_weight_matrix"] == [[0, 5, 9], [5, 0, 4], [9, 4, 0]]
 
-  def test_omitted_diagonal_matrix_preserves_depot_distances(self, transformer: DataTransformer) -> None:
+  def test_omitted_diagonal_matrix_preserves_depot_distances(self, transformer: ProblemNormalizer) -> None:
     """
     WHAT: Transform a CVRP whose LOWER_ROW matrix omits the 0-diagonal (n*(n-1)//2 entries)
     WHY: Fixes M8 — previously misidentified omitted-diagonal triangular matrices as (n-1)-node
@@ -340,16 +340,16 @@ class TestDataTransformerCoordAndMatrixHandling:
     ]
 
 
-class TestDataTransformerIntegration:
-  """Test DataTransformer with real parsed data."""
+class TestProblemNormalizerIntegration:
+  """Test ProblemNormalizer with real parsed data."""
 
   @pytest.fixture
-  def transformer(self) -> DataTransformer:
-    """Create DataTransformer instance."""
-    return DataTransformer()
+  def transformer(self) -> ProblemNormalizer:
+    """Create ProblemNormalizer instance."""
+    return ProblemNormalizer()
 
   @pytest.mark.requires_dataset
-  def test_full_transformation_pipeline(self, transformer: DataTransformer, dataset_path: Callable[..., str]) -> None:
+  def test_full_transformation_pipeline(self, transformer: ProblemNormalizer, dataset_path: Callable[..., str]) -> None:
     """
     WHAT: Test complete transformation pipeline with real data
     WHY: Verify transformer works end-to-end
