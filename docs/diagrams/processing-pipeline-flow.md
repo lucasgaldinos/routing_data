@@ -38,7 +38,7 @@ flowchart TD
             
             validate_phase["🔍 Phase 1.5: Validate<br/>validate_problem_data()<br/>┌─ Check dimension consistency<br/>├─ Validate coordinate ranges<br/>├─ Verify tour feasibility<br/>├─ Check capacity constraints (VRP)<br/>└─ Handle missing or invalid data"]
             
-            transform_phase["🔄 Phase 2: Transform<br/>DataTransformer.transform_problem()<br/>┌─ Convert 1-based → 0-based indexing<br/>├─ Normalize node data structure<br/>├─ Process edges (EXPLICIT only)<br/>├─ Clean and validate coordinates<br/>└─ Structure for database insertion"]
+            transform_phase["🔄 Phase 2: Transform<br/>ProblemNormalizer.transform_problem()<br/>┌─ Convert 1-based → 0-based indexing<br/>├─ Normalize node data structure<br/>├─ Process edges (EXPLICIT only)<br/>├─ Clean and validate coordinates<br/>└─ Structure for database insertion"]
             
             load_phase["💾 Phase 3: Load<br/>Parallel Database + JSON Output<br/>┌─ DatabaseManager.insert_problem()<br/>├─ JSONWriter.write_problem()<br/>├─ Update file tracking record<br/>└─ Commit transaction or rollback"]
         end

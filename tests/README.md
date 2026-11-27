@@ -54,6 +54,16 @@ modifications:
           test_integration_validate_integrity (M11). Updated the suite count to
           426 collected (425 passed, 1 xfailed) and levels to 317 unit /
           108 integration / 1 e2e.
+  - date_modified: 2026-11-25
+    modifications:
+      - description: >
+          Slice A + B updates: migrated remaining DataTransformer references to
+          ProblemNormalizer, added Tier-1 cvrp_problems round-trip tests (CV9),
+          CV10 A4/A5a/A6 solution classification, linking, dual-cost storage,
+          JSON tours & solutions.parquet parity tests, and un-xfailed
+          test_tour_file_should_be_storable. Updated suite count to 436 passed
+          (0 xfailed), levels to 324 unit / 111 integration / 1 e2e, database
+          marker to 98 tests, and cli marker to 24 tests.
 related_files:
   - [conftest.py](./conftest.py)
   - [testing.instructions.md](../.agents/rules/testing.instructions.md)
@@ -122,25 +132,24 @@ tests/
 tests the root `conftest.py` (the marker hook and its mapping), which belongs to
 no source package.
 
-Current state (2026-11-03): Batches 1–4 of the reorganization are done
+Current state (2026-11-25): Batches 1–4 of the reorganization are done
 (structure, fixtures/quality, annotations, marker hook and tags). Batch 5
-(coverage gaps) is pending. Suite: **425 passed, 1 xfailed, 0 failed, 0 skipped**, ~33 s;
-`ruff check tests` clean. Levels: 317 `unit`, 108 `integration`, 1 `e2e`.
+(coverage gaps) is pending. Suite: **436 passed, 0 xfailed, 0 failed, 0 skipped**, ~35 s;
+`ruff check tests` clean. Levels: 324 `unit`, 111 `integration`, 1 `e2e`.
 
-The single `xfailed` test pins a registered defect (`TODO.md` /
-`src/converter/TODO.md`) with `strict=True`, so the day the defect is fixed the
-suite turns **red** until the test is updated. The batch-isolation regressions
-(B1/B3) are now un-xfailed and pass against per-problem transactions.
+The final `xfailed` test (`test_tour_file_should_be_storable`, `CV9`) was
+un-xfailed and passes after `CV10 A5a`/`A6` landed. The batch-isolation
+regressions (B1/B3) also pass against per-problem transactions.
 
-The solution-parser tests (`test_unit_solutions.py`, 13 tests) that arrived with
-step A2 are the first ones written against the new `converter/core/solutions.py`
-layer; the old `DataTransformer` solution methods they will replace are still
-covered by `test_unit_transformer.py` until the deletion in A4.
+The solution-parser tests (`test_unit_solutions.py`, 45 tests) cover
+`converter/core/solutions.py`; the old `ProblemNormalizer` solution methods
+(`find_solution_file`, `parse_solution_data`, `_parse_tour_file`, `_parse_sol_file`)
+were deleted in A4, and `test_unit_database_upsert.py` covers `insert_solutions`,
+dual `stated_cost`/`cost`, and `(problem_id, checksum)` deduplication.
 
-The 1 `xfailed` test is deliberate: it pins a defect that is registered in
-`TODO.md` / `src/converter/TODO.md` and marked `strict=True`, so the day the
-defect is fixed the suite turns **red** until the test is updated. The rationale
-for every rule below is in [testing.instructions.md](../.agents/rules/testing.instructions.md).
+An `xfail(strict=True)` in these files, when present, pins a registered defect
+rather than a tolerated failure. The rationale for every rule below is in
+[testing.instructions.md](../.agents/rules/testing.instructions.md).
 
 ## Filename rule
 
@@ -188,8 +197,8 @@ true:
 | `slow` | Measured wall time > 1 s | 2 tests |
 | `requires_dataset` | The test opens files under `datasets_raw/**`, directly or through a fixture | 162 tests |
 | `regression` | The test guards a specific fixed defect named in the docstring | 9 tests: Issues #3/#4 and #6 |
-| `cli` | The test drives `click.testing.CliRunner` | 21 tests |
-| `database` | The test opens a DuckDB database | 85 tests |
+| `cli` | The test drives `click.testing.CliRunner` | 24 tests |
+| `database` | The test opens a DuckDB database | 98 tests |
 | `performance` | The test asserts on time or resources | Registered, unused |
 | `serial` | The test is unsafe under xdist | Registered, unused |
 

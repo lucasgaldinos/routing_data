@@ -138,7 +138,7 @@ Three components sit at three levels, and only the middle one sees the file form
 file on disk
    ↓  FormatParser.parse_file          file-level: preprocess, read, validate, extract
 plain dict  {'problem_data', 'nodes', 'tours', 'metadata', 'demands', 'depots', 'edges'}
-   ↓  DataTransformer.transform_problem  storage-level: reshape into the schema v2 columns
+   ↓  ProblemNormalizer.transform_problem  storage-level: reshape into the schema v2 columns
 storage/JSON payload
 ```
 
@@ -146,7 +146,7 @@ storage/JSON payload
 | --- | --- | --- | --- |
 | `StandardProblem.parse` (`models.py:121`) | text | a `StandardProblem` | the only reader of the keyword/section format |
 | `FormatParser.parse_file` (`parser.py:105`) | a path | a plain dict | preprocessing, the call to `parse`, `validate_problem`, then `_extract_*` |
-| `DataTransformer.transform_problem` (`converter/core/transformer.py:37`) | that dict | the storage payload | array columns, edge-weight expansion, metadata enrichment |
+| `ProblemNormalizer.transform_problem` (`converter/core/transformer.py:37`) | that dict | the storage payload | array columns, edge-weight expansion, metadata enrichment |
 
 The file format is parsed **once**. What happens more than once is *reshaping*, and it is worth naming rather than denying:
 

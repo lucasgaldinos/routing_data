@@ -70,11 +70,11 @@ Notes:
 
 ## Open Tasks & Findings Registered 2026-10-21
 
-### CV3 — Rename `DataTransformer` -> `ProblemNormalizer` (Task 4.1) — **RE-OPENED 2026-11-04 (remove alias & migrate tests/docs)**
+### CV3 — Rename `DataTransformer` -> `ProblemNormalizer` (Task 4.1) — **DONE 2026-11-25**
 
 - **Problem**: Naming collision between `tsplib_parser.transformers.Transformer` (format string deserializer) and `converter.core.transformer.DataTransformer` (ETL domain normalizer).
 - **Plan**: Class-only rename `DataTransformer` -> `ProblemNormalizer` in `src/converter/core/transformer.py`. Remove the `DataTransformer = ProblemNormalizer` alias and update all remaining references in `tests/` (20 sites) and `docs/` (6 sites). Keep module filename intact to minimize blast radius.
-- **Status**: IN PROGRESS. `src/` callers (`api.py`, `utils/worker_functions.py`, `output/json_writer.py`) use `ProblemNormalizer`, but `transformer.py:511` still exports `DataTransformer = ProblemNormalizer` and 20 test files + 6 doc files still reference `DataTransformer` (tracked in root `TODO.md` Task 4.1).
+- **Status**: **DONE 2026-11-25** — `DataTransformer` alias and `_nint` duplicate removed from `src/converter/core/transformer.py` (now imports `nint` from `converter.utils.cost`), and all `tests/` + `docs/` references migrated to `ProblemNormalizer`.
 
 ### CV4 — Pre-existing v1-schema assertion failures — **CLOSED (stale entry)**
 
@@ -201,9 +201,9 @@ Decisions taken:
 | **A1** | `solutions` table + sequence + index, contract tests, `docs/ARCHITECTURE.md` | **DONE 2026-10-23** |
 | **A2** | `converter/types.py` (vocabularies) + `core/contracts.py` (`ParsedSolution` / `SolutionPayload`) + `core/solutions.py::parse_solution_file()` (in-memory, no temp file, raises on failure) + unit tests for both formats + corpus sweep | **DONE 2026-10-24** |
 | **A3** | `candidate_solution_files()` + `solution_stem()` + `link_solution()`: forward link by corpus layout, backward link by stem, `Linked`/`Unlinked` result instead of a bare `None` (CV10) | **DONE 2026-10-24** |
-| **A4** | `insert_solutions()` + batch integration + `has_solution` flip + solution accounting | open |
-| **A5** | Scanner classifies `.opt.tour` / `.sol` as solutions (not problems) and ingests `.txt` instances; unblocks the 82 `TOUR` files | open |
-| **A6** | Outputs: JSON `tours` populated, `solutions.parquet`, parity tests | open |
+| **A4** | `insert_solutions()` + `stated_cost` & canonical TSPLIB95 `nint` `cost` recomputation + `(problem_id, checksum)` dedupe (`CV13`) + batch integration + `has_solution` flip + dead legacy `_parse_tour_file`/`_parse_sol_file` removal | **DONE 2026-11-25** |
+| **A5a** | Scanner classifies `.opt.tour` / `.sol` as solutions (not problems); unblocks the 82 `TOUR` files + 34 `.vrp`-linked `.sol` files (Holmberger `.txt` CVRPTW parser `A5b` deferred) | **DONE 2026-11-25** |
+| **A6** | Outputs: JSON `tours` populated (both canonical `cost` and `stated_cost`), `solutions.parquet`, parity tests, and full `datasets/db/routing.duckdb` corpus rebuild | **DONE 2026-11-25** |
 
 A2 detail: three modules, each with one job (see CV12 for why they are separate).
 
@@ -465,3 +465,31 @@ and A3 only had to make sure discovery does not _hide_ the second copy (it retur
 
 Registering it also corrects an assumption in CV10: "one row per solution file" is not the same as "one
 row per solution".
+
+### CV15 — Canonical `nint` solution `cost` + `stated_cost` provenance & Tier-1 `cvrp_problems` columns (approved 2026-11-25)
+
+1. **Dual solution cost columns (`cost` + `stated_cost`):**
+   - `stated_cost DOUBLE`: raw cost parsed from the `.sol` `Cost` line or `.opt.tour` `COMMENT` (`NULL` when absent in file).
+   - `cost DOUBLE`: canonical TSPLIB95 cost computed from `routes` against the linked problem's `edge_weight_type` / `edge_weight_matrix` via `compute_routes_cost()` (`NULL` when unlinked/orphan — in which case `stated_cost` stays preserved and `cost` is backfilled if later linked). Both fields flow consistently to DuckDB (`solutions`), JSON (`tours`), and Parquet (`solutions.parquet`).
+2. **Tier-1 `cvrp_problems` columns (`CV9` item 2 partial — Tier-1 attributes):**
+   - Extend `cvrp_problems` and `ProblemNormalizer` to forward and store nullable `max_distance DOUBLE` (`DISTANCE`), `vehicles INTEGER` (`VEHICLES`), `service_time DOUBLE` (`SERVICE_TIME`), and `display_coords DOUBLE[][]` (`DISPLAY_DATA_SECTION`), updating `tests/converter/test_integration_schema_contract.py` and `docs/ARCHITECTURE.md`.
+
+### CV16 — Parallel SimpleConverter pipeline, OVRP solution cost topology, batched solution upserts, and DatabaseManager modularization — **DONE 2026-11-26**
+
+- **Pipeline unification (`api.py` + `cli/commands.py` -> `core/pipeline_runner.py`):** Unified `SimpleConverter.process_directory` and `cli/commands.py::process` into `core/pipeline_runner.py::run_processing_pipeline` so `SimpleConverter.process_directory(..., workers=...)` genuinely runs via `ParallelProcessor` (`workers > 1` -> `ProcessPoolExecutor`) and validates `workers >= 1`.
+- **OVRP open-route canonical solution cost (`utils/cost.py` + `core/solutions.py`):** Added `closed: bool = True` to `compute_routes_cost` / `_route_length` and extracted `compute_canonical_solution_cost`, keeping open routes (`[depot, *route]`, `closed=False`) for `OVRP` `SOL` solutions in both DuckDB and JSON-only paths while logging warnings on `(UnsupportedFeatureError, FormatError)`.
+- **Batched `insert_solutions` & `DatabaseManager` decomposition:** Bulk-prefetched linked problem geometry and deduplication keys inside `solution_ops.py::insert_solutions` (single batch transaction with isolated fallback), removed deprecated `_normalize_type_for_schema`, and decomposed `src/converter/database/operations.py` into `< 450`-line submodules (`schema_ddl.py`, `problem_writes.py`, `problem_reads.py`, `solution_ops.py`, `integrity.py`) behind `DatabaseManager`.
+
+### CV17 — Full post-CV16 corpus rebuild (DuckDB + JSON + Parquet) and DB sync — **DONE 2026-11-27**
+
+- **Stale DB cleanup & clean rebuild:** Removed stale `datasets/db/tsp.duckdb` (`Oct 29`, 7.8 MB) and clean-rebuilt `datasets/db/routing.duckdb` (`34,091,008` bytes, `mtime 2026-11-27T13:05:49`), `datasets/json/`, and `datasets/parquet/` (all 9 tables, `22.25 MB` snappy) via `converter process -i datasets_raw/problems -o datasets --parallel --workers 4 --force` (auto-including `datasets_raw/cvrplib` and excluding duplicate `datasets_raw/zips/all_problems`) + `converter export-parquet -d datasets/db/routing.duckdb -o datasets/parquet`.
+- **Verified artifact counts & integrity:** `DatabaseManager('datasets/db/routing.duckdb').integrity_failures() == []`; all 9 DuckDB tables and Parquet exports match row-for-row (`problems=232`, `tsp_problems=113`, `cvrp_problems=50` with `12` non-null `max_distance`, `sop_problems=41`, `atsp_problems=19`, `hcp_problems=9`, `edge_weight_matrices=92`, `file_tracking=232`, `solutions=431` with `75` linked + `356` Holmberger orphans, `66` canonical `cost`, `416` `stated_cost`). All `50` `datasets/json/cvrp/*.cvrp.json` files regenerated on `2026-11-27` (`12` with `max_distance`, `34` linked tours with both `cost` and `stated_cost`).
+- **Consumer DB sync & tests:** Copied verified `datasets/db/routing.duckdb` (`sha256 b331294a5c08ec2e92706436f2c639ceb876de1912a67a6054ae6cd4b68c81b1`) to `gpu_accelerated_clean` worktree `datasets/tsp.duckdb`; `ruff check src tests` (0 issues), `mypy src` (44 files, 0 issues), `pytest tests/converter/test_integration_{output,schema}_contract.py -q` (34 passed), and `gpu_accelerated_clean` `pytest tests/loaders/ -q` (28 passed).
+
+## Handoff
+
+- **State**: done (`CV17` full post-CV16 corpus rebuild, Parquet materialization, and consumer DB sync complete)
+- **Last verified observation**: `DatabaseManager('datasets/db/routing.duckdb').integrity_failures() == []` + 9/9 Parquet row-count parity + `ruff check src tests` + `mypy src` + `pytest tests/converter/test_integration_{output,schema}_contract.py -q` (`34 passed`) + `gpu_accelerated_clean` `pytest tests/loaders/ -q` (`28 passed`) (2026-11-27)
+- **Next item**: `A5b` (Holmberger `.txt` CVRPTW parser) or next `gpu_accelerated_clean` benchmark wave
+- **Open decisions**: None (`CV17` complete) | N/A | N/A
+- **Read first**: `src/converter/TODO.md#CV17`, `src/converter/core/pipeline_runner.py::run_processing_pipeline`, `src/converter/cli/commands.py::process`, `src/converter/output/parquet_writer.py::ParquetWriter`

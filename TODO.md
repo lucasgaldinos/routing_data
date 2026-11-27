@@ -12,7 +12,7 @@ _Active implementation plan - routing_data parser hardening (tsplib_parser) + ET
 - [x] Batch 1 - `models.py` micro-cleanups (1.1 - 1.6 completed)
 - [x] Batch 2 - `StandardProblem.parse` structural simplification & decomposition into `tokenization.py`, `fields.py`, `transformers.py`
 - [x] Batch 3 - ETL failure visibility (converter / CLI) — B1/B3 fixed 2026-11-03
-- [ ] Batch 4 - naming collision (`DataTransformer` -> `ProblemNormalizer`) — re-opened 2026-11-04 to remove `DataTransformer` alias and migrate all 20 test files + 6 doc files
+- [x] Batch 4 - naming collision (`DataTransformer` -> `ProblemNormalizer`) — resolved 2026-11-25: removed `DataTransformer` alias, replaced `_nint` with `converter.utils.cost.nint`, and migrated all `src/`, `tests/`, and `docs/` references
 - [x] Batch 5 - docs: `src/tsplib_parser/README.md` with mermaid diagrams, updated TODOs, test layout conventions
 - [x] Batch 6 - parser payload typing (`ParseResult` / `ProblemData` / `Metadata`) + Cordeau payload bridge (2026-10-23)
 - [ ] Batch 7 - post-`v0.2.0` deep review fixes: `GEO` degree truncation, corpus-independence (`C1`–`C3`), `inspect_parse_result.py` output, `v0.2.0` spec/architecture/coverage (`81%`) docs, and `config.schema.json` + `config.full.example.yaml`
@@ -92,15 +92,16 @@ state at the time of writing; a change may not raise any of them.
   + **DoD:** Running the pipeline against one deliberately broken file produces a visible,
     non-zero failure.
 
-### Batch 4 - naming collision (option A locked, D6)
+### Batch 4 - naming collision (option A locked, D6) — **COMPLETED 2026-11-25**
 
-- [ ] **Task 4.1 - Rename converter class `DataTransformer` -> `ProblemNormalizer` (class only, no legacy alias)**
+- [x] **Task 4.1 - Rename converter class `DataTransformer` -> `ProblemNormalizer` (class only, no legacy alias)**
 
   + **What:** Rename the class in `src/converter/core/transformer.py`, remove the `DataTransformer = ProblemNormalizer` release-cycle alias (`transformer.py:511`), and update all remaining references and imports across `tests/` (20 sites) and `docs/` (6 sites); keep the module filename. Also remove the duplicated `_nint` helper in `transformer.py:45` and import `nint` from `converter.utils.cost`.
   + **Why:** `models.Transformer` (format parser) vs `converter ... transformer.py::DataTransformer` (ETL reshape) name collision is confusing, and keeping a backwards-compatible alias for a single-user repo left `tests/` and `docs/` importing the retired name.
   + **Where:** `src/converter/core/transformer.py` + referencing modules, `tests/converter/**`, `tests/tsplib_parser/test_integration_cordeau.py`, `tests/e2e/test_e2e_pipeline.py`, `docs/**`.
   + **How much:** Low/Medium.
   + **DoD:** Zero `DataTransformer` references in `src/`, `tests/`, and `docs/` (excluding historical register notes); `nint` imported from `converter.utils.cost`; converter suite green.
+  + **Solution:** Removed `DataTransformer = ProblemNormalizer` and `_nint` from `src/converter/core/transformer.py`, imported `nint` from `converter.utils.cost`, and updated all remaining `tests/` and `docs/` references to `ProblemNormalizer`. Verified `ruff check src tests` clean, `mypy src` 0 issues in 38 files, and `pytest -q` -> 432 passed, 1 xfailed.
 
 ### Batch 5 - documentation — **COMPLETED**
 

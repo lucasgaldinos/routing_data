@@ -490,7 +490,7 @@ print(f"Nodes: {len(result['nodes'])}")
 ```python
 from converter.core.scanner import FileScanner
 from tsplib_parser.parser import FormatParser
-from converter.core.transformer import DataTransformer
+from converter.core.transformer import ProblemNormalizer
 from converter.database.operations import DatabaseManager
 from converter.output.json_writer import JSONWriter
 from converter.utils.logging import setup_logging
@@ -499,7 +499,7 @@ from converter.utils.logging import setup_logging
 logger = setup_logging("INFO")
 scanner = FileScanner(logger=logger)
 parser = FormatParser(logger=logger)
-transformer = DataTransformer(logger=logger)
+transformer = ProblemNormalizer(logger=logger)
 db_manager = DatabaseManager("output.duckdb", logger=logger)
 json_writer = JSONWriter("output_json/", logger=logger)
 
