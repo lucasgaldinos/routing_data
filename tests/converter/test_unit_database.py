@@ -13,7 +13,7 @@ import duckdb
 import pytest
 
 from converter.api import merge_v2_payload
-from converter.core.transformer import DataTransformer
+from converter.core.transformer import ProblemNormalizer
 from converter.database.operations import DatabaseManager
 from converter.utils.exceptions import DatabaseError
 from converter.utils.logging import setup_logging
@@ -105,7 +105,7 @@ class TestDatabaseManagerInsert:
   def sample_data(self, dataset_path: Callable[..., str]) -> dict[str, Any]:
     """Parse and transform sample data."""
     parser = FormatParser()
-    transformer = DataTransformer()
+    transformer = ProblemNormalizer()
     parsed: ParseResult = parser.parse_file(dataset_path("tsp", "gr17.tsp"))
     return transformer.transform_problem(parsed)
 
@@ -133,7 +133,7 @@ class TestDatabaseManagerInsert:
     DATA: Two different problems
     """
     parser = FormatParser()
-    transformer = DataTransformer()
+    transformer = ProblemNormalizer()
 
     # Insert first problem
     parsed1: ParseResult = parser.parse_file(dataset_path("tsp", "gr17.tsp"))
@@ -159,7 +159,7 @@ class TestDatabaseManagerInsert:
     DATA: berlin52.tsp (EUC_2D, 52 nodes) via merge_v2_payload
     """
     parsed: ParseResult = FormatParser().parse_file(dataset_path("tsp", "berlin52.tsp"))
-    transformed: dict[str, Any] = DataTransformer().transform_problem(parsed)
+    transformed: dict[str, Any] = ProblemNormalizer().transform_problem(parsed)
 
     problem_id: int = db.insert_problem(merge_v2_payload(transformed))
     loaded: dict[str, Any] = db.load(name="berlin52", type="TSP")
@@ -180,7 +180,7 @@ class TestDatabaseManagerInsert:
     DATA: gr17.tsp (EXPLICIT TSP) via merge_v2_payload
     """
     parsed: ParseResult = FormatParser().parse_file(dataset_path("tsp", "gr17.tsp"))
-    transformed: dict[str, Any] = DataTransformer().transform_problem(parsed)
+    transformed: dict[str, Any] = ProblemNormalizer().transform_problem(parsed)
 
     problem_id: int = db.insert_problem(merge_v2_payload(transformed))
     loaded: dict[str, Any] = db.load(name="gr17", type="TSP")
@@ -222,7 +222,7 @@ class TestDatabaseManagerQuery:
     # Insert sample problems via the v2 single-transaction dispatch
     # (hub + type-table row in one insert_problem(merge_v2_payload(...))).
     parser = FormatParser()
-    transformer = DataTransformer()
+    transformer = ProblemNormalizer()
 
     files: list[str] = [dataset_path("tsp", "gr17.tsp"), dataset_path("tsp", "berlin52.tsp")]
 
@@ -308,7 +308,7 @@ class TestDatabaseManagerStats:
 
     # Insert sample problems via the v2 single-transaction dispatch
     parser = FormatParser()
-    transformer = DataTransformer()
+    transformer = ProblemNormalizer()
 
     files: list[str] = [dataset_path("tsp", "gr17.tsp"), dataset_path("tsp", "berlin52.tsp")]
 
@@ -369,7 +369,7 @@ class TestDatabaseManagerExport:
     # Insert one problem (gr17, EXPLICIT) via merge_v2_payload so the
     # type-table row (dimension, coords=None) round-trips.
     parser = FormatParser()
-    transformer = DataTransformer()
+    transformer = ProblemNormalizer()
     parsed: ParseResult = parser.parse_file(dataset_path("tsp", "gr17.tsp"))
     transformed: dict[str, Any] = transformer.transform_problem(parsed)
 
@@ -533,7 +533,7 @@ class TestDatabaseManagerIntegration:
     """
     # Parse and transform
     parser = FormatParser()
-    transformer = DataTransformer()
+    transformer = ProblemNormalizer()
     parsed: ParseResult = parser.parse_file(dataset_path("tsp", "gr17.tsp"))
     transformed: dict[str, Any] = transformer.transform_problem(parsed)
 

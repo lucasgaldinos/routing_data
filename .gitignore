@@ -8,6 +8,7 @@ __pycache__/
 *.log
 datasets/db/
 datasets/json/
+datasets/parquet/
 logs/
 docs/reference/tsplib95_legacy_docs/
 docs/archive/

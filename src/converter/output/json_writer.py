@@ -4,10 +4,11 @@ import json
 import logging
 import re
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from ..core.solutions import solution_to_tour_entry
 from ..core.transformer import ProblemNormalizer
 
 #: Characters allowed in an output name segment. Everything else (path
@@ -77,7 +78,12 @@ class JSONWriter:
     # Create output directory
     self.output_dir.mkdir(parents=True, exist_ok=True)
 
-  def write_problem(self, data: Mapping[str, Any], organize_by_type: bool = True) -> str:
+  def write_problem(
+    self,
+    data: Mapping[str, Any],
+    organize_by_type: bool = True,
+    solutions: Sequence[Mapping[str, Any]] | None = None,
+  ) -> str:
     """
     Write problem data to JSON file.
 
@@ -109,6 +115,8 @@ class JSONWriter:
 
     # Use transformer to create consistent JSON structure (no duplication)
     json_data: dict[str, Any] = self.transformer.to_json_format(data)
+    if solutions is not None:
+      json_data["tours"] = [solution_to_tour_entry(sol) for sol in solutions]
     if self.pretty:
       serialized: str = json.dumps(json_data, indent=2, default=str)
     else:

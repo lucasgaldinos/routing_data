@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from converter.api import SimpleConverter
-from converter.core.transformer import DataTransformer
+from converter.core.transformer import ProblemNormalizer
 from converter.output.json_writer import JSONWriter
 from converter.utils.logging import setup_logging
 from tsplib_parser.parser import FormatParser
@@ -33,7 +33,7 @@ class TestJSONWriterBasic:
   def sample_data(self, dataset_path: Callable[..., str]) -> dict[str, Any]:
     """Parse and transform sample data."""
     parser = FormatParser()
-    transformer = DataTransformer()
+    transformer = ProblemNormalizer()
     parsed: ParseResult = parser.parse_file(dataset_path("tsp", "gr17.tsp"))
     return transformer.transform_problem(parsed)
 
@@ -126,7 +126,7 @@ class TestJSONWriterContent:
   def sample_data(self, dataset_path: Callable[..., str]) -> dict[str, Any]:
     """Parse and transform sample data."""
     parser = FormatParser()
-    transformer = DataTransformer()
+    transformer = ProblemNormalizer()
     parsed: ParseResult = parser.parse_file(dataset_path("tsp", "gr17.tsp"))
     return transformer.transform_problem(parsed)
 
@@ -190,7 +190,7 @@ class TestJSONWriterContent:
     DATA: berlin52.tsp - 52 nodes
     """
     parser = FormatParser()
-    transformer = DataTransformer()
+    transformer = ProblemNormalizer()
     parsed: ParseResult = parser.parse_file(dataset_path("tsp", "berlin52.tsp"))
     coord_data: dict[str, Any] = transformer.transform_problem(parsed)
 
@@ -247,7 +247,7 @@ class TestJSONWriterBatch:
   def batch_data(self, dataset_path: Callable[..., str]) -> list[dict[str, Any]]:
     """Parse multiple problems for batch testing."""
     parser = FormatParser()
-    transformer = DataTransformer()
+    transformer = ProblemNormalizer()
 
     files: list[str] = [dataset_path("tsp", "gr17.tsp"), dataset_path("tsp", "berlin52.tsp")]
 
@@ -388,7 +388,7 @@ class TestJSONWriterEdgeCases:
     DATA: Same problem written twice with different metadata
     """
     parser = FormatParser()
-    transformer = DataTransformer()
+    transformer = ProblemNormalizer()
     parsed = parser.parse_file(dataset_path("tsp", "gr17.tsp"))
     data1 = transformer.transform_problem(parsed)
 
